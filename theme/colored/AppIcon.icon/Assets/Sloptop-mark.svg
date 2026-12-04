@@ -1,8 +1,17 @@
 <!--
+  - SPDX-FileCopyrightText: Nextcloud GmbH and Nextcloud contributors
   - SPDX-FileCopyrightText: 2026 Sloptop contributors
   - SPDX-License-Identifier: GPL-2.0-or-later
 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <path fill="#9EF0C0" fill-rule="evenodd" d="M75 85C82 59 103 42 129 42c28 0 51 21 55 49 21 2 37 18 37 39 0 23-19 42-42 42H93c-11 0-14 3-14 11 0 7 5 10 5 18a11 11 0 0 1-22 0c0-7 4-11 4-19 0-8-3-11-8-14-16-8-27-23-27-41 0-24 19-42 44-42Zm11 15c-24-5-40 8-40 27 0 17 14 30 31 30h102c15 0 27-12 27-27 0-16-12-27-28-27-3 0-6 1-9 1 4-26-15-47-40-47-23 0-40 18-43 43Z"/>
-  <path fill="none" stroke="#FFBF69" stroke-linecap="round" stroke-linejoin="round" stroke-width="10" d="m110 88 17 14-17 14m37-3-17 14 17 14"/>
+  <path fill="#fff" transform="translate(9 -1) scale(1.48)" d="M70.83,22.15c-12.59,0-23.26,8.54-26.57,20.1-2.88-6.14-9.1-10.43-16.28-10.43-9.87,0-17.98,8.11-17.98,17.98s8.11,17.99,17.98,17.99c7.18,0,13.41-4.3,16.28-10.44,3.31,11.57,13.98,20.11,26.57,20.11s23.12-8.41,26.51-19.85c2.93,6,9.08,10.18,16.15,10.18,9.87,0,17.99-8.12,17.99-17.99s-8.12-17.98-17.99-17.98c-7.07,0-13.23,4.18-16.15,10.17-3.39-11.44-14.01-19.84-26.51-19.84h0ZM70.83,32.7c9.51,0,17.1,7.59,17.1,17.1s-7.59,17.1-17.1,17.1-17.1-7.59-17.1-17.1,7.59-17.1,17.1-17.1ZM27.98,42.37c4.16,0,7.43,3.26,7.43,7.43s-3.26,7.43-7.43,7.43-7.43-3.26-7.43-7.43,3.26-7.43,7.43-7.43ZM113.5,42.37c4.17,0,7.43,3.26,7.43,7.43s-3.26,7.43-7.43,7.43-7.43-3.26-7.43-7.43,3.26-7.43,7.43-7.43Z"/>
+  <rect x="69" y="107" width="125" height="79" rx="12" transform="rotate(-15 131 146)" fill="#b3e4ff" stroke="#0068a3" stroke-width="5"/>
+  <rect x="81" y="121" width="126" height="81" rx="12" transform="rotate(-3 144 162)" fill="#e1f4ff" stroke="#0068a3" stroke-width="5"/>
+  <g transform="rotate(10 155 177)">
+    <rect x="91" y="135" width="129" height="85" rx="12" fill="#fff" stroke="#0068a3" stroke-width="5"/>
+    <path d="M108 157h17m-8.5-8.5v17m19-8.5h31" stroke="#00785f" stroke-width="5" stroke-linecap="round"/>
+    <path d="M108 177h17m10 0h24m-51 17h17m10 0h16" stroke="#006da5" stroke-width="5" stroke-linecap="round"/>
+    <circle cx="191" cy="183" r="20" fill="#d33550"/>
+    <path d="m184 176 14 14m0-14-14 14" stroke="#fff" stroke-width="5.5" stroke-linecap="round"/>
+  </g>
 </svg>
