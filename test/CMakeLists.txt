@@ -294,6 +294,7 @@ nextcloud_add_test(Application)
 nextcloud_add_test(BrowserReAuthController)
 nextcloud_add_test(ConnectionValidator)
 nextcloud_add_test(Folder)
+set_tests_properties(FolderTest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 nextcloud_add_test(FolderMan)
 nextcloud_add_test(FolderWizard)
 # folderwizard.h includes the ui_*.h headers generated for nextcloudCore.

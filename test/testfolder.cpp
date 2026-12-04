@@ -7,8 +7,13 @@
  * any purpose.
  */
 
+#include <QApplication>
+#include <QScopeGuard>
 #include <QtTest>
 #include <QTemporaryDir>
+
+#include <algorithm>
+#include <utility>
 
 #include "accountstate.h"
 #include "common/vfs.h"
@@ -17,6 +22,7 @@
 #include "account.h"
 #include "accountmanager.h"
 #include "logger.h"
+#include "progressdispatcher.h"
 #include "theme.h"
 
 using namespace Qt::StringLiterals;
@@ -97,7 +103,86 @@ private Q_SLOTS:
         QCOMPARE(folder3.sidebarDisplayName(), "Photos/to_sort"_L1 + expectedSuffixAccount1);
         QCOMPARE(folder4.sidebarDisplayName(), appName + expectedSuffixAccount2);
     }
+
+    void test_hydrationFailureBurstDoesNotOpenWindows()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        auto account = Account::create();
+        account->setUrl(QUrl(u"https://example.invalid"_s));
+        auto *accountState = AccountManager::instance()->addAccount(account);
+        QVERIFY(accountState);
+
+        FolderDefinition definition;
+        // The nonexistent child keeps Folder construction from starting a VFS provider.
+        definition.localPath = tempDir.filePath(u"unused"_s);
+        definition.targetPath = u"/"_s;
+        definition.alias = u"hydration-failure-test"_s;
+        definition.virtualFilesMode = Vfs::Off;
+        auto vfs = createVfsFromPlugin(Vfs::Off);
+        QVERIFY(vfs);
+        Folder folder(definition, accountState, std::move(vfs));
+
+        const auto existingWindows = QApplication::topLevelWidgets();
+        const auto closeUnexpectedWindows = qScopeGuard([&existingWindows] {
+            for (auto *window : QApplication::topLevelWidgets()) {
+                if (!existingWindows.contains(window)) {
+                    window->close();
+                }
+            }
+        });
+        QSignalSpy focusChanges(qGuiApp, &QGuiApplication::focusWindowChanged);
+        QVERIFY(focusChanges.isValid());
+
+        auto *dispatcher = ProgressDispatcher::instance();
+        QSignalSpy fileErrors(dispatcher, &ProgressDispatcher::addErrorToGui);
+        QVERIFY(fileErrors.isValid());
+        const auto initialErrorCount = folder.syncResult().errorStrings().size();
+
+        const auto firstFile = u"first/desktop.ini"_s;
+        const auto secondFile = u"second/desktop.ini"_s;
+        const auto firstError = u"synthetic missing file"_s;
+        const auto firstRetryError = u"synthetic retry unavailable"_s;
+        const auto secondError = u"synthetic service unavailable"_s;
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const auto retryError = attempt == 0 ? firstError : firstRetryError;
+            QVERIFY(QMetaObject::invokeMethod(&folder, "slotHydrationFailed", Qt::DirectConnection,
+                Q_ARG(int, 203), Q_ARG(int, 404), Q_ARG(QString, retryError), Q_ARG(QString, firstFile)));
+            QVERIFY(QMetaObject::invokeMethod(&folder, "slotHydrationFailed", Qt::DirectConnection,
+                Q_ARG(int, 403), Q_ARG(int, 503), Q_ARG(QString, secondError), Q_ARG(QString, secondFile)));
+        }
+        // The hydration slot, its Activity signal, and QWidget visibility are synchronous here.
+        // Do not run pending account connection checks for the credential-free fixture
+        // accounts in this test and the sidebar test.
+
+        const auto windows = QApplication::topLevelWidgets();
+        QVERIFY(std::ranges::none_of(windows, [&existingWindows](QWidget *window) {
+            return window->isVisible() && !existingWindows.contains(window);
+        }));
+        QVERIFY(focusChanges.isEmpty());
+        QCOMPARE(folder.syncResult().status(), SyncResult::Error);
+
+        QCOMPARE(folder.syncResult().errorStrings().size(), initialErrorCount + 1);
+        const auto hasActivityDetails = [&fileErrors, &definition](
+                                            const QString &file, int code, int httpStatus, const QString &error) {
+            return std::ranges::any_of(fileErrors, [&](const QList<QVariant> &event) {
+                const auto details = event.at(2).toString();
+                return event.at(0).toString() == definition.alias
+                    && event.at(1).value<SyncFileItem::Status>() == SyncFileItem::NormalError
+                    && event.at(3).toString() == file
+                    && event.at(4).value<ErrorCategory>() == ErrorCategory::VirtualFileDownload
+                    && details.contains(QString::number(code))
+                    && details.contains(QString::number(httpStatus))
+                    && details.contains(error);
+            });
+        };
+        QVERIFY(hasActivityDetails(firstFile, 203, 404, firstError));
+        QVERIFY(hasActivityDetails(firstFile, 203, 404, firstRetryError));
+        QVERIFY(hasActivityDetails(secondFile, 403, 503, secondError));
+    }
+
 };
 
-QTEST_GUILESS_MAIN(TestFolder)
+QTEST_MAIN(TestFolder)
 #include "testfolder.moc"
