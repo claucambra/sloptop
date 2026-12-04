@@ -71,13 +71,28 @@ extension Enumerator {
                 let sortedUpdated = changes.createdAndUpdated
                     .sorted { ($0.remotePath().count, $0.remotePath()) < ($1.remotePath().count, $1.remotePath()) }
 
-                let finalAnchor = hadFailure ? anchor : currentAnchor
+                let readyUpdates: [SendableItemMetadata]?
+                do {
+                    readyUpdates = try await updatesExcludingUnavailableParent(
+                        sortedUpdated, deleted: changes.deleted, since: date
+                    )
+                } catch {
+                    observer.finishEnumeratingWithError(NSFileProviderError(.cannotSynchronize))
+                    return
+                }
+
+                guard !Task.isCancelled, !invalidation.isSet else {
+                    observer.finishEnumeratingWithError(NSFileProviderError(.cannotSynchronize))
+                    return
+                }
+                let incomplete = hadFailure || readyUpdates != nil
+                let finalAnchor = incomplete ? anchor : currentAnchor
                 changeBuffer.prime(
                     key: anchorKey,
                     finalAnchorRawValue: finalAnchor.rawValue,
-                    updated: sortedUpdated,
+                    updated: readyUpdates ?? sortedUpdated,
                     deleted: changes.deleted,
-                    incomplete: hadFailure
+                    incomplete: incomplete
                 )
             }
 
@@ -98,6 +113,97 @@ extension Enumerator {
                 suggested: observer.suggestedBatchSize
             )
         }
+    }
+
+    /// Withhold a group of changes only when its one missing parent returns a server error,
+    /// the withheld updates are recoverable from the same anchor, and other updates can be delivered.
+    /// No metadata is cached here: a successful parent lookup still uses normal delivery recovery.
+    private func updatesExcludingUnavailableParent(
+        _ updated: [SendableItemMetadata], deleted: [SendableItemMetadata], since date: Date
+    ) async throws -> [SendableItemMetadata]? {
+        // Match the exclusions in toFileProviderItems; excluded rows cannot justify another batch.
+        let candidates = updated.filter {
+            !$0.ocId.isEmpty && !$0.e2eEncrypted && !isLockFileName($0.fileName) && !$0.isAtHoldingPath
+        }
+        guard candidates.count > 1 else { return nil }
+
+        struct ParentLookup: Hashable {
+            let account: String
+            let urlBase: String
+            let userId: String
+            let path: Data
+        }
+
+        // All children of a directory ask the same question. Do not query the database per child.
+        var parentExists = [ParentLookup: Bool]()
+        let missing = candidates.filter { metadata in
+            let key = ParentLookup(account: metadata.account, urlBase: metadata.urlBase, userId: metadata.userId, path: Data(metadata.serverUrl.utf8))
+            if let exists = parentExists[key] {
+                return !exists
+            }
+            let exists = dbManager.parentItemIdentifierFromMetadata(metadata) != nil
+            parentExists[key] = exists
+            return !exists
+        }
+        guard let first = missing.first else { return nil }
+
+        let parentPath = first.serverUrl
+        let missingIds = Set(missing.map(\.ocId))
+        let remaining = candidates.filter { !missingIds.contains($0.ocId) }
+        guard !remaining.isEmpty,
+              missing.allSatisfy({ child in
+                  child.serverUrl.utf8.elementsEqual(parentPath.utf8) && account.ownsDAVReadURL(parentPath, sourceMetadata: child)
+              })
+        else { return nil }
+
+        // Do not split writes about the missing parent's subtree, or deletes of its ancestors.
+        func overlapsMissingParent(_ item: SendableItemMetadata) -> Bool {
+            item.hasSameRemotePath(as: parentPath) || item.isDescendant(of: parentPath)
+                || (item.directory && first.isDescendant(of: item.remotePath()))
+        }
+
+        guard !remaining.contains(where: overlapsMissingParent),
+              !deleted.contains(where: { missingIds.contains($0.ocId) || overlapsMissingParent($0) })
+        else { return nil }
+
+        guard !Task.isCancelled, !invalidation.isSet else { throw CancellationError() }
+        // Unlike readServerUrl, this DAV probe does not populate the metadata database.
+        let (_, error) = await Self.listedIdentifiers(at: parentPath, depth: .target, account: account, remoteInterface: remoteInterface)
+        guard !Task.isCancelled, !invalidation.isSet, error != .cancelled else { throw CancellationError() }
+        guard (500 ..< 600).contains(error.errorCode),
+              let replay = dbManager.pendingWorkingSetChanges(since: date)
+        else { return nil }
+
+        // An unchanged cursor does not recover scan-only rows. Prove that the current,
+        // durable replay gets every omitted snapshot back from that exact cursor.
+        let rows = Dictionary(replay.updated.map { ($0.ocId, $0) }, uniquingKeysWith: { first, _ in first })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        func isReplayable(_ metadata: SendableItemMetadata) -> Bool {
+            guard let row = rows[metadata.ocId], let encoded = try? encoder.encode(metadata) else { return false }
+            return (try? encoder.encode(row)) == encoded
+        }
+
+        let deletedIds = Set(deleted.map(\.ocId))
+        func hasDeliverableParent(_ metadata: SendableItemMetadata) -> Bool {
+            guard let parent = dbManager.parentItemIdentifierFromMetadata(metadata) else { return false }
+            if parent == .rootContainer || parent == .trashContainer {
+                return true
+            }
+            guard let directory = dbManager.itemMetadata(ocId: parent.rawValue) else { return false }
+            return directory.directory && !directory.deleted && !directory.isAtHoldingPath
+                && directory.hasSameRemotePath(as: metadata.serverUrl) && !deletedIds.contains(parent.rawValue)
+        }
+
+        guard missing.allSatisfy(isReplayable),
+              remaining.contains(where: isReplayable),
+              remaining.allSatisfy(hasDeliverableParent),
+              missing.allSatisfy({ dbManager.parentItemIdentifierFromMetadata($0) == nil })
+        else { return nil }
+
+        guard !Task.isCancelled, !invalidation.isSet else { throw CancellationError() }
+        logger.info("Deferring working-set updates after a server error reading their parent.", [.item: enumeratedItemIdentifier])
+        return remaining
     }
 
     ///
