@@ -14,16 +14,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Compile focused baseline tests
         id: baseline
         shell: bash
         run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
           git -c safe.directory="$PWD" show 66147d167581e40d942432b64084cdbaa792417e:src/gui/infosettings.cpp > src/gui/infosettings.cpp
           git -c safe.directory="$PWD" show 66147d167581e40d942432b64084cdbaa792417e:src/gui/infosettings.h > src/gui/infosettings.h
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_UPDATER=ON -DAPPLICATION_UPDATE_URL=https://updates.sloptop.invalid/ -DBUILD_TESTING=1
-          cmake --build build --target SettingsDialogTest SyncEngineTest
+          cmake --build build --target SettingsDialogTest
       - name: Check updater link baseline fails for duplicate callbacks
         shell: bash
         run: |
@@ -39,6 +40,7 @@ jobs:
         if: ${{ !cancelled() && steps.baseline.outcome == 'success' }}
         shell: bash
         run: |
+          cmake --build build --target SyncEngineTest
           set +e
           QT_QPA_PLATFORM=offscreen ./build/bin/SyncEngineTest testStaleIgnoredFileMissingOnBothSides -v1 > /tmp/stale-baseline.log 2>&1
           result=$?

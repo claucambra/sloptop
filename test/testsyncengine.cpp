@@ -865,8 +865,8 @@ private Q_SLOTS:
             QVERIFY(fakeFolder.syncOnce());
             QVERIFY(davListings > before);
 
-            const auto local = fakeFolder.currentLocalState();
-            const auto server = fakeFolder.currentRemoteState();
+            auto local = fakeFolder.currentLocalState();
+            auto server = fakeFolder.currentRemoteState();
             QVERIFY(!local.find(stale));
             QVERIFY(!server.find(stale));
             QVERIFY(local.find(localOnly));
