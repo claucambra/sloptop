@@ -808,6 +808,104 @@ private Q_SLOTS:
         QVERIFY(!fakeFolder.currentRemoteState().find("C/myfile.txt"));
     }
 
+    void testStaleIgnoredFileMissingOnBothSides()
+    {
+        const auto stale = u"stale.zzslop"_s;
+        const auto localOnly = u"local-only.zzslop"_s;
+        const auto serverOnly = u"server-only.zzslop"_s;
+        const auto missingUnignored = u"missing-unignored.txt"_s;
+        const auto sentinel = u"sentinel.txt"_s;
+
+        FileInfo seed;
+        const QStringList seededPaths{stale, localOnly, serverOnly, missingUnignored, sentinel};
+        for (const auto &path : seededPaths) {
+            seed.insert(path);
+        }
+        FakeFolder fakeFolder{seed};
+        auto &engine = fakeFolder.syncEngine();
+        auto &journal = fakeFolder.syncJournal();
+        const auto vfs = engine.syncOptions()._vfs;
+        QVERIFY(vfs);
+        QCOMPARE(vfs->mode(), Vfs::Off);
+
+        for (const auto &path : seededPaths) {
+            SyncJournalFileRecord record;
+            QVERIFY(journal.getFileRecord(path.toUtf8(), &record));
+            QVERIFY(record.isValid());
+            QCOMPARE(record._type, ItemTypeFile);
+        }
+
+        engine.excludedFiles().addManualExclude(u"*.zzslop"_s);
+        QCOMPARE(engine.excludedFiles().traversalPatternMatch(stale, ItemTypeFile), CSYNC_FILE_EXCLUDE_LIST);
+
+        fakeFolder.localModifier().remove(stale);
+        fakeFolder.remoteModifier().remove(stale);
+        fakeFolder.remoteModifier().remove(localOnly);
+        fakeFolder.localModifier().remove(serverOnly);
+        fakeFolder.localModifier().remove(missingUnignored);
+        fakeFolder.remoteModifier().remove(missingUnignored);
+
+        int davListings = 0;
+        fakeFolder.setServerOverride([&davListings](QNetworkAccessManager::Operation op, const QNetworkRequest &req, QIODevice *) -> QNetworkReply * {
+            if (op == QNetworkAccessManager::CustomOperation
+                && req.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray() == QByteArrayLiteral("PROPFIND")
+                && req.rawHeader(QByteArrayLiteral("Depth")) == QByteArrayLiteral("1")) {
+                ++davListings;
+            }
+            return nullptr;
+        });
+
+        QList<bool> staleRowPresent;
+        QList<int> staleIgnoredEvents;
+        for (int sync = 0; sync < 2; ++sync) {
+            engine.setLocalDiscoveryOptions(OCC::LocalDiscoveryStyle::FilesystemOnly);
+            journal.forceRemoteDiscoveryNextSync();
+            ItemCompletedSpy completed(fakeFolder);
+            const auto before = davListings;
+            QVERIFY(fakeFolder.syncOnce());
+            QVERIFY(davListings > before);
+
+            const auto local = fakeFolder.currentLocalState();
+            const auto server = fakeFolder.currentRemoteState();
+            QVERIFY(!local.find(stale));
+            QVERIFY(!server.find(stale));
+            QVERIFY(local.find(localOnly));
+            QVERIFY(!server.find(localOnly));
+            QVERIFY(!local.find(serverOnly));
+            QVERIFY(server.find(serverOnly));
+            QVERIFY(local.find(sentinel));
+            QVERIFY(server.find(sentinel));
+
+            // The unignored path, absent from the same two listings, follows ordinary stale-row cleanup.
+            SyncJournalFileRecord absentControl;
+            QVERIFY(journal.getFileRecord(missingUnignored.toUtf8(), &absentControl));
+            QVERIFY(!absentControl.isValid());
+
+            SyncJournalFileRecord staleRecord;
+            QVERIFY(journal.getFileRecord(stale.toUtf8(), &staleRecord));
+            staleRowPresent.append(staleRecord.isValid());
+            for (const auto &path : {localOnly, serverOnly, sentinel}) {
+                SyncJournalFileRecord control;
+                QVERIFY(journal.getFileRecord(path.toUtf8(), &control));
+                QVERIFY(control.isValid());
+            }
+
+            int ignored = 0;
+            for (const auto &args : completed) {
+                const auto item = args[0].value<SyncFileItemPtr>();
+                if (item->destination() == stale && item->_status == SyncFileItem::FileIgnored) {
+                    ++ignored;
+                }
+            }
+            staleIgnoredEvents.append(ignored);
+        }
+
+        qInfo() << "Stale ignored row present after each sync:" << staleRowPresent
+                << "FileIgnored events for the absent path:" << staleIgnoredEvents;
+        QCOMPARE(staleRowPresent, (QList<bool>{false, false}));
+        QCOMPARE(staleIgnoredEvents, (QList<int>{0, 0}));
+    }
+
     void testDiscoveryHiddenFile()
     {
         FakeFolder fakeFolder{ FileInfo::A12_B12_C12_S12() };

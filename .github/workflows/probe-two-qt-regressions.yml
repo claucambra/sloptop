@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe updater link and ordinary stale journal
+on:
+  push:
+    branches:
+      - probe/sloptop-two-qt-regressions
+permissions:
+  contents: read
+jobs:
+  regressions:
+    runs-on: ubuntu-latest
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compile focused baseline tests
+        id: baseline
+        shell: bash
+        run: |
+          git show HEAD^:src/gui/infosettings.cpp > src/gui/infosettings.cpp
+          git show HEAD^:src/gui/infosettings.h > src/gui/infosettings.h
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_UPDATER=ON -DAPPLICATION_UPDATE_URL=https://updates.sloptop.invalid/ -DBUILD_TESTING=1
+          cmake --build build --target SettingsDialogTest SyncEngineTest
+      - name: Check updater link baseline fails for duplicate callbacks
+        shell: bash
+        run: |
+          set +e
+          QT_QPA_PLATFORM=offscreen ./build/bin/SettingsDialogTest updateLinkOpensOnceAfterRefresh -v1 > /tmp/updater-baseline.log 2>&1
+          result=$?
+          set -e
+          cat /tmp/updater-baseline.log
+          test "$result" -eq 1
+          grep -F 'FAIL!  : TestSettingsDialog::updateLinkOpensOnceAfterRefresh()' /tmp/updater-baseline.log
+          grep -F 'receiver.urls' /tmp/updater-baseline.log
+      - name: Check no-VFS stale journal baseline and controls
+        if: ${{ !cancelled() && steps.baseline.outcome == 'success' }}
+        shell: bash
+        run: |
+          set +e
+          QT_QPA_PLATFORM=offscreen ./build/bin/SyncEngineTest testStaleIgnoredFileMissingOnBothSides -v1 > /tmp/stale-baseline.log 2>&1
+          result=$?
+          set -e
+          cat /tmp/stale-baseline.log
+          test "$result" -eq 1
+          grep -F 'Stale ignored row present after each sync:' /tmp/stale-baseline.log
+          grep -F 'FileIgnored events for the absent path:' /tmp/stale-baseline.log
+          grep -F 'staleRowPresent' /tmp/stale-baseline.log
+      - name: Restore updater fix and test one callback
+        if: ${{ !cancelled() && steps.baseline.outcome == 'success' }}
+        shell: bash
+        run: |
+          git show HEAD:src/gui/infosettings.cpp > src/gui/infosettings.cpp
+          git show HEAD:src/gui/infosettings.h > src/gui/infosettings.h
+          cmake --build build --target SettingsDialogTest
+          QT_QPA_PLATFORM=offscreen ./build/bin/SettingsDialogTest updateLinkOpensOnceAfterRefresh -v1 | tee /tmp/updater-candidate.log
+          grep -F 'PASS   : TestSettingsDialog::updateLinkOpensOnceAfterRefresh()' /tmp/updater-candidate.log

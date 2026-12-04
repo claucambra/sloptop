@@ -47,6 +47,9 @@ private Q_SLOTS:
 
 private:
     void customizeStyle();
+#if defined(BUILD_UPDATER)
+    void openUpdateLink(const QString &link);
+#endif
 
     Ui::InfoSettings *_ui;
     QStringList _currentUpdateChannelList;
