@@ -39,7 +39,7 @@ jobs:
               repo: context.repo.repo,
               run_id: context.payload.workflow_run.id,
             });
-            const artifact = workflowArtifacts.data.artifacts.filter((artifact) => artifact.name == `nextcloud-appimage-pr-${prId}`)[0];
+            const artifact = workflowArtifacts.data.artifacts.filter((artifact) => artifact.name == `sloptop-appimage-pr-${prId}`)[0];
 
             if (!artifact) {
               console.log("Could not find matching artifact");

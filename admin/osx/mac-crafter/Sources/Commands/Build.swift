@@ -37,7 +37,7 @@ struct Build: AsyncParsableCommand {
     var buildType: String?
     
     @Option(name: [.long], help: "The application's branded name.")
-    var appName = "Nextcloud"
+    var appName = "sloptop"
 
     @Option(name: [.long], help: "Sparkle release.")
     var sparkleRelease = SparkleRepository.defaultRelease
@@ -274,15 +274,9 @@ struct Build: AsyncParsableCommand {
             craftOptions.append("\(craftBlueprintName).forceOverrideServerUrl=\(forceOverrideServerUrl ? "True" : "False")")
         }
         
-        // Always pass devMode explicitly (like buildFileProviderModule above) so that
-        // dropping --dev reliably overrides any value KDE Craft has persisted from a
-        // previous build, keeping the app name in sync with what signing expects.
+        // Pass both values explicitly so Craft does not reuse an earlier build's mode.
         craftOptions.append("\(craftBlueprintName).devMode=\(dev ? "True" : "False")")
 
-        if dev {
-            appName += "Dev"
-        }
-        
         var sparkleFrameworkPath: String?
 
         if disableAutoUpdater == false {

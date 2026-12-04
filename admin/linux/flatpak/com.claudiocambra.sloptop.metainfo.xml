@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.nextcloud.desktopclient.nextcloud</id>
-  <name>Nextcloud Desktop Client</name>
+  <id>com.claudiocambra.sloptop</id>
+  <name>sloptop</name>
   <project_license>GPL-2.0+</project_license>
   <summary>Sync and collaborate on your desktop or laptop</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <developer id="com.nextcloud">
-    <name>Nextcloud GmbH</name>
+  <developer id="com.claudiocambra">
+    <name>Claudio Cambra</name>
   </developer>
   <description>
-    <p>The Nextcloud desktop client keeps photos and documents always up to date, enabling you to work like you always did.
+    <p>Sloptop, an experimental fork of the Nextcloud desktop client, keeps photos and documents always up to date, enabling you to work like you always did.
 Any file you add, modify or delete in the synced folders on your desktop or laptop will show up, change or disappear on the server and all other connected devices.</p>
   </description>
-  <launchable type="desktop-id">com.nextcloud.desktopclient.nextcloud.desktop</launchable>
+  <launchable type="desktop-id">com.claudiocambra.sloptop.desktop</launchable>
   <screenshots>
     <screenshot type="default">
       <caption>The options dialog</caption>
@@ -20,13 +20,13 @@ Any file you add, modify or delete in the synced folders on your desktop or lapt
     </screenshot>
   </screenshots>
   <branding>
-    <color type="primary" scheme_preference="light">#0082c9</color>
-    <color type="primary" scheme_preference="dark">#0082c9</color>
+    <color type="primary" scheme_preference="light">#161A27</color>
+    <color type="primary" scheme_preference="dark">#161A27</color>
   </branding>
-  <url type="homepage">https://nextcloud.com</url>
-  <url type="bugtracker">https://github.com/nextcloud/desktop/issues</url>
+  <url type="homepage">https://github.com/claucambra/sloptop</url>
+  <url type="bugtracker">https://github.com/claucambra/sloptop/issues</url>
   <url type="faq">https://docs.nextcloud.com/server/latest/user_manual/en/desktop/index.html</url>
-  <url type="vcs-browser">https://github.com/nextcloud/desktop</url>
+  <url type="vcs-browser">https://github.com/claucambra/sloptop</url>
   <releases>
     <release version="34.0.3" date="2026-08-26">
       <description></description>

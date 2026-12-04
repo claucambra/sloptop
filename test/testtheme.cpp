@@ -39,6 +39,16 @@ private Q_SLOTS:
         QStandardPaths::setTestModeEnabled(true);
     }
 
+    void testUpdateCheckUrlMatchesBranding()
+    {
+        const auto url = OCC::Theme::instance()->updateCheckUrl();
+#ifdef APPLICATION_UPDATE_URL
+        QCOMPARE(url, QString::fromUtf8(APPLICATION_UPDATE_URL));
+#else
+        QVERIFY(url.isEmpty());
+#endif
+    }
+
     void testWizardHideSelfHostButtonMatchesBranding()
     {
         const auto theme = OCC::Theme::instance();

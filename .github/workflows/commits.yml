@@ -24,7 +24,7 @@ jobs:
     name: Block Fixup and Squash
     if: ${{ github.event.action != 'closed' && !github.event.pull_request.draft }}
 
-    runs-on: ubuntu-latest-low
+    runs-on: ubuntu-latest
 
     permissions:
       pull-requests: write
@@ -39,7 +39,7 @@ jobs:
     name: Block Unconventional
     if: ${{ github.event.action != 'closed' && !github.event.pull_request.draft }}
 
-    runs-on: ubuntu-latest-low
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout

@@ -93,7 +93,7 @@ AccountManager *AccountManager::instance()
     return &instance;
 }
 
-AccountManager::AccountsRestoreResult AccountManager::restore(const bool alsoRestoreLegacySettings)
+AccountManager::AccountsRestoreResult AccountManager::restore([[maybe_unused]] const bool alsoRestoreLegacySettings)
 {
     QStringList skipSettingsKeys;
     backwardMigrationSettingsKeys(&skipSettingsKeys, &skipSettingsKeys);

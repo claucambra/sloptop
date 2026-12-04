@@ -3,18 +3,13 @@
   - SPDX-FileCopyrightText: 2011 Nextcloud GmbH and Nextcloud contributors
   - SPDX-License-Identifier: GPL-2.0-or-later
 -->
-# Nextcloud Desktop Client
+# sloptop
 
-[![REUSE status](https://api.reuse.software/badge/github.com/nextcloud/desktop)](https://api.reuse.software/info/github.com/nextcloud/desktop)
+<img src="theme/colored/sloptop-icon.svg" alt="Sloptop logo" width="128">
 
-The Nextcloud Desktop Client is an app to synchronize files from Nextcloud Server with your computer available for Windows, macOS and Linux.
+Sloptop is an experimental fork of the [Nextcloud Desktop Client](https://github.com/nextcloud/desktop), published by Claudio Cambra. It syncs files with Nextcloud Server; it is not an official Nextcloud release. The upstream project and its contributors retain their original attribution and licenses.
 
-<p align="center">
-    <img src="doc/images/main_dialog_christine.png" alt="Desktop Client on Windows" width="450">
-</p>
-
-## Downloads 🚀
-For the latest stable and recommended version, please refer to [the official download page](https://nextcloud.com/install/#install-clients).
+Sloptop uses its own application identity and does not use Nextcloud’s update feed. To build with mac-crafter, pass `--disable-auto-updater` until Sloptop has its own update feed and signing key. Signed macOS integrations require a Sloptop signing setup.
 
 ## Help 🛟
 You can find [the user, administration and developer manuals for the desktop client](https://docs.nextcloud.com/#desktop) on our central documentation site.
@@ -27,14 +22,14 @@ You can find [the user, administration and developer manuals for the desktop cli
 There are many ways to contribute, of which development is only one! Find out [how to get involved](https://nextcloud.com/contribute/), including as a translator, designer, tester, helping others, and much more! 😍
 
 ## Help testing 🔬
-Download and install the client:
+For comparison, official upstream Nextcloud builds are available here:
 
 - [All releases](https://github.com/nextcloud-releases/desktop/releases)<br>
 - [Daily builds](https://download.nextcloud.com/desktop/daily)
 
 ## Reporting issues 🐛
 If you find any bugs or have any suggestion for improvement, please
-[open an issue in this repository](https://github.com/nextcloud/desktop/issues).
+report fork-specific issues in [Sloptop](https://github.com/claucambra/sloptop).
 
 ## Bug fixing and development 🛠️
 

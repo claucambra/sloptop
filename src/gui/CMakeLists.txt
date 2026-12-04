@@ -540,13 +540,12 @@ if ((APPLICATION_ICON_SET MATCHES "PNG")
   file(TOUCH "${theme_dir}/colored/${APPLICATION_ICON_NAME}-icon.svg")
 endif()
 
-if(WIN32)
-  set(STARTMENU_ICON_SVG "${theme_dir}/colored/${APPLICATION_ICON_NAME}-w10startmenu.svg")
-  generate_sized_png_from_svg(${STARTMENU_ICON_SVG} 70)
-  generate_sized_png_from_svg(${STARTMENU_ICON_SVG} 150)
-endif()
-
 set(APP_ICON_SVG "${theme_dir}/colored/${APPLICATION_ICON_NAME}-icon.svg")
+
+if(WIN32)
+  generate_sized_png_from_svg(${APP_ICON_SVG} 70 OUTPUT_ICON_NAME "${APPLICATION_ICON_NAME}-w10startmenu")
+  generate_sized_png_from_svg(${APP_ICON_SVG} 150 OUTPUT_ICON_NAME "${APPLICATION_ICON_NAME}-w10startmenu")
+endif()
 
 # generate secondary icon if available (currently for Windows only)--------------------------------------
 set(APP_SECONDARY_ICONS "${theme_dir}/colored/icons")
