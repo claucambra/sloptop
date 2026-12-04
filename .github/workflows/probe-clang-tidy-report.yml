@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe clang-tidy report upload
+on:
+  push:
+    branches:
+      - probe/sloptop-clang-report
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - name: Set up a synthetic analyzer finding and exit status
+        shell: bash
+        run: |
+          stub_dir=$(mktemp -d "$RUNNER_TEMP/sloptop-clang-stub.XXXXXX")
+          cat > "$stub_dir/run-clang-tidy" <<'STUB'
+          #!/usr/bin/env bash
+          set -eu
+          while (( $# )); do
+            if [[ "$1" == '-export-fixes' ]]; then
+              printf '%s\n' 'Diagnostics: []' > "$2"
+              break
+            fi
+            shift
+          done
+          echo 'synthetic clang-tidy diagnostic from read-only report probe'
+          exit 7
+          STUB
+          chmod +x "$stub_dir/run-clang-tidy"
+          printf '%s\n' "$stub_dir" >> "$GITHUB_PATH"
+      - name: Analyze C++ code with clang-tidy
+        id: clang_tidy
+        shell: bash
+        run: |
+          report_dir=$(mktemp -d "$RUNNER_TEMP/sloptop-clang-tidy.XXXXXX")
+          printf 'report_dir=%s\n' "$report_dir" >> "$GITHUB_OUTPUT"
+          set +e
+          run-clang-tidy -p build -header-filter='.*' -config-file .clang-tidy -export-fixes "$report_dir/fixes.yml" 2>&1 | tee "$report_dir/analysis.log"
+          status=( "${PIPESTATUS[@]}" )
+          set -e
+          printf '%s\n' "${status[0]}" > "$report_dir/analyzer-exit-code.txt"
+          {
+            echo '### Clang-tidy (advisory findings)'
+            printf 'Analyzer exit code: `%s`. See the `clang-tidy-report-*` artifact for complete output and any suggested fixes.\n' "${status[0]}"
+            if (( status[0] != 0 )); then
+              echo 'Analysis did not complete successfully; this is not a clean result.'
+            fi
+            if (( status[1] != 0 )); then
+              echo 'Writing the diagnostic log failed; the report may be incomplete.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if (( status[0] != 0 )); then
+            echo '::warning title=Clang-tidy analysis incomplete::Clang-tidy exited nonzero. See the run summary and report for its exit code and diagnostics.'
+          fi
+          exit "${status[1]}"
+      - name: Upload clang-tidy report
+        if: ${{ !cancelled() && steps.clang_tidy.outputs.report_dir != '' && (steps.clang_tidy.outcome == 'success' || steps.clang_tidy.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clang-tidy-report-${{ github.run_attempt }}
+          path: |
+            ${{ steps.clang_tidy.outputs.report_dir }}/analysis.log
+            ${{ steps.clang_tidy.outputs.report_dir }}/analyzer-exit-code.txt
+            ${{ steps.clang_tidy.outputs.report_dir }}/fixes.yml
+          if-no-files-found: error
+
+      - name: Verify the archived report inputs
+        shell: bash
+        env:
+          REPORT_DIR: ${{ steps.clang_tidy.outputs.report_dir }}
+        run: |
+          grep -Fx 'synthetic clang-tidy diagnostic from read-only report probe' "$REPORT_DIR/analysis.log"
+          grep -Fx '7' "$REPORT_DIR/analyzer-exit-code.txt"
+          grep -Fx 'Diagnostics: []' "$REPORT_DIR/fixes.yml"
