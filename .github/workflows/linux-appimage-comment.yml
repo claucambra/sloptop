@@ -47,7 +47,7 @@ jobs:
             }
 
             // artifact.url and artifact.archive_download_url contain a URL that's supposed to be used by API clients only
-            const artifactUrl = `https://github.com/nextcloud/desktop/actions/runs/${artifact.workflow_run.id}/artifacts/${artifact.id}`;
+            const artifactUrl = `${process.env.GITHUB_SERVER_URL}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.payload.workflow_run.id}/artifacts/${artifact.id}`;
 
             const comment_identifier_string = "<!-- automated comment for an appimage build -->";
 
