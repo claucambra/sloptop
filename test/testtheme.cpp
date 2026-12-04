@@ -94,10 +94,11 @@ private Q_SLOTS:
 
         const auto oldSession = qgetenv("DESKTOP_SESSION");
         const auto restoreSession = qScopeGuard([&] {
-            if (oldSession.isNull())
+            if (oldSession.isNull()) {
                 qunsetenv("DESKTOP_SESSION");
-            else
+            } else {
                 qputenv("DESKTOP_SESSION", oldSession);
+            }
         });
         qunsetenv("DESKTOP_SESSION");
 
