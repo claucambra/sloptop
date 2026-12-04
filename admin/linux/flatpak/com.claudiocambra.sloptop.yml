@@ -2,13 +2,13 @@
 # SPDX-FileCopyrightText: 2017 Nextcloud Flathub contributors
 # SPDX-License-Identifier: BSD-2-Clause
 
-app-id: com.nextcloud.desktopclient.nextcloud
+app-id: com.claudiocambra.sloptop
 
 runtime: org.kde.Platform
 runtime-version: '6.11'
 sdk: org.kde.Sdk
 
-command: nextcloud
+command: sloptop
 
 finish-args:
   - --device=all
@@ -17,11 +17,11 @@ finish-args:
   - --share=network
   - --share=ipc
   - --filesystem=host:rw
-  - --filesystem=xdg-run/Nextcloud:create
+  - --filesystem=xdg-run/sloptop:create
   - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.kde.StatusNotifierWatcher
-  - --own-name=com.nextcloudgmbh.Nextcloud
+  - --own-name=com.claudiocambra.sloptop
   - --talk-name=org.kde.kwalletd5
   - --talk-name=org.kde.kwalletd6
   - --env=TMPDIR=/var/tmp
@@ -163,7 +163,7 @@ modules:
     cleanup:
       - /include
     post-install:
-      - install -Dm644 -t /app/share/metainfo admin/linux/flatpak/com.nextcloud.desktopclient.nextcloud.metainfo.xml
+      - install -Dm644 -t /app/share/metainfo admin/linux/flatpak/com.claudiocambra.sloptop.metainfo.xml
     sources:
       - type: dir
         path: "../../.."

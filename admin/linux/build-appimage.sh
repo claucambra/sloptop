@@ -5,8 +5,8 @@
 
 set -xe
 
-export APPNAME=${APPNAME:-Nextcloud}
-export EXECUTABLE_NAME=${EXECUTABLE_NAME:-nextcloud}
+export APPNAME=${APPNAME:-sloptop}
+export EXECUTABLE_NAME=${EXECUTABLE_NAME:-sloptop}
 export BUILD_UPDATER=${BUILD_UPDATER:-OFF}
 export BUILDNR=${BUILDNR:-0000}
 export DESKTOP_CLIENT_ROOT=${DESKTOP_CLIENT_ROOT:-/home/user}
@@ -81,7 +81,6 @@ mkdir -p AppDir/usr/bin
 mv /app/etc/*/sync-exclude.lst AppDir/usr/bin/
 rm -rf etc
 
-# com.nextcloud.desktopclient.nextcloud.desktop
 DESKTOP_FILE=$(ls /app/usr/share/applications/*.desktop)
 ICON_FILE=$(bash "${DESKTOP_CLIENT_ROOT}/admin/linux/resolve-appimage-icon.sh" "${DESKTOP_FILE}")
 OPENVFS_VFS_PLUGIN=$(ls /app/usr/lib64/*sync_vfs_openvfs.so)

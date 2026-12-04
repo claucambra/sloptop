@@ -19,7 +19,7 @@ struct CreateDMG: AsyncParsableCommand {
     var buildPath = "\(FileManager.default.currentDirectoryPath)/build"
     
     @Option(name: [.long], help: "The application's branded name.")
-    var appName = "Nextcloud"
+    var appName = "sloptop"
     
     @Option(name: [.long], help: "Apple ID, used for notarisation.")
     var appleId: String?

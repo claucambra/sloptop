@@ -1,0 +1,9 @@
+<!--
+  - SPDX-FileCopyrightText: 2026 Sloptop contributors
+  - SPDX-License-Identifier: GPL-2.0-or-later
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect x="7" y="7" width="242" height="242" rx="53" fill="#161A27"/>
+  <path fill="#9EF0C0" fill-rule="evenodd" d="M75 85C82 59 103 42 129 42c28 0 51 21 55 49 21 2 37 18 37 39 0 23-19 42-42 42H93c-11 0-14 3-14 11 0 7 5 10 5 18a11 11 0 0 1-22 0c0-7 4-11 4-19 0-8-3-11-8-14-16-8-27-23-27-41 0-24 19-42 44-42Zm11 15c-24-5-40 8-40 27 0 17 14 30 31 30h102c15 0 27-12 27-27 0-16-12-27-28-27-3 0-6 1-9 1 4-26-15-47-40-47-23 0-40 18-43 43Z"/>
+  <path fill="none" stroke="#FFBF69" stroke-linecap="round" stroke-linejoin="round" stroke-width="10" d="m110 88 17 14-17 14m37-3-17 14 17 14"/>
+</svg>
