@@ -110,6 +110,7 @@ target_link_libraries(SharingDialogTest PRIVATE nextcloudGuiSharing nextcloudGui
 nextcloud_add_test(PushNotifications)
 nextcloud_add_test(Theme)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Qt${QT_VERSION_MAJOR} ${REQUIRED_QT_VERSION} REQUIRED COMPONENTS Svg)
     target_link_libraries(ThemeTest PRIVATE Qt::Svg)
     set_tests_properties(ThemeTest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
