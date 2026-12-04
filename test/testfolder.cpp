@@ -152,7 +152,9 @@ private Q_SLOTS:
             QVERIFY(QMetaObject::invokeMethod(&folder, "slotHydrationFailed", Qt::DirectConnection,
                 Q_ARG(int, 403), Q_ARG(int, 503), Q_ARG(QString, secondError), Q_ARG(QString, secondFile)));
         }
-        QCoreApplication::processEvents();
+        // The hydration slot, its Activity signal, and QWidget visibility are synchronous here.
+        // Do not run pending account connection checks for the credential-free fixture
+        // accounts in this test and the sidebar test.
 
         const auto windows = QApplication::topLevelWidgets();
         QVERIFY(std::ranges::none_of(windows, [&existingWindows](QWidget *window) {
