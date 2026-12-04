@@ -8,7 +8,7 @@ on:
       - 'src/cmd/**'
       - 'test/testnextcloudcmdprovisioning.cpp'
       - 'test/CMakeLists.txt'
-      - '.github/workflows/nextcloudcmd-provisioning-tests.yml'
+      - '.github/workflows/nextcloudcmd.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -28,7 +28,7 @@ jobs:
         run: |
           mkdir build
           cd build
-          cmake .. -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_UPDATER=ON -DBUILD_TESTING=1 -DCMAKE_CXX_FLAGS=-Werror
+          cmake .. -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_UPDATER=OFF -DBUILD_TESTING=1 -DCMAKE_CXX_FLAGS=-Werror
           ninja nextcloudcmd NextcloudCmdProvisioningTest
       - name: Run provisioning tests
         run: |
