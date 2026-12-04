@@ -607,7 +607,11 @@ bool Theme::monoIconsAvailable() const
 
 QString Theme::updateCheckUrl() const
 {
-    return APPLICATION_UPDATE_URL;
+#ifdef APPLICATION_UPDATE_URL
+    return QString::fromUtf8(APPLICATION_UPDATE_URL);
+#else
+    return {};
+#endif
 }
 
 qint64 Theme::newBigFolderSizeLimit() const
@@ -850,7 +854,7 @@ QPixmap Theme::wizardApplicationLogo() const
         return QPixmap(hidpiFileName(logoBasePath + ".png"));
     }
 #else
-    const auto size = Theme::isHidpi() ?: 200 : 100;
+    const auto size = Theme::isHidpi() ? 200 : 100;
     return applicationIcon().pixmap(size);
 #endif
 }
