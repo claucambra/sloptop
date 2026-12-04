@@ -247,6 +247,7 @@ enum class ErrorCategory {
     GenericError,
     NetworkError,
     InsufficientRemoteStorage,
+    VirtualFileDownload,
 };
 Q_ENUM_NS(OCC::ErrorCategory)
 
