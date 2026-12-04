@@ -28,7 +28,6 @@
 #include "common/vfs.h"
 #include "creds/abstractcredentials.h"
 #include "settingsdialog.h"
-#include "vfsdownloaderrordialog.h"
 
 #ifdef Q_OS_MACOS
 #include "common/utility_mac_sandbox.h"
@@ -1723,13 +1722,12 @@ void Folder::slotHydrationFailed(int errorCode, int statusCode, const QString &e
         .arg(errorCode)
         .arg(statusCode)
         .arg(errorString);
-    _syncResult.appendErrorString(errorMessageDetails);
+    const auto summary = tr("Virtual file download failed. See the activity list for details.");
+    if (!_syncResult.errorStrings().contains(summary)) {
+        _syncResult.appendErrorString(summary);
+    }
 
-    const auto errorMessageBox = new VfsDownloadErrorDialog(fileName, errorMessageDetails);
-    errorMessageBox->setAttribute(Qt::WA_DeleteOnClose);
-    errorMessageBox->show();
-    errorMessageBox->activateWindow();
-    errorMessageBox->raise();
+    slotAddErrorToGui(SyncFileItem::NormalError, errorMessageDetails, fileName, ErrorCategory::VirtualFileDownload);
 }
 
 void Folder::slotCapabilitiesChanged()
