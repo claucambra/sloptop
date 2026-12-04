@@ -1,22 +1,22 @@
 # SPDX-FileCopyrightText: 2026 Sloptop contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
-name: Sloptop synthetic missing-parent candidate
+name: Sloptop File Provider macOS 26 fallback
 
 on:
   push:
-    branches: [probe/sloptop-11497-fix]
+    branches: [probe/sloptop-11497-macos26]
 
 permissions:
   contents: read
 
 concurrency:
-  group: sloptop-11497-fix
+  group: sloptop-11497-macos26
   cancel-in-progress: true
 
 jobs:
   candidate:
     if: github.repository == 'claucambra/sloptop'
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90
         with:
-          xcode-version: latest-stable
+          xcode-version: '26.4.1'
       - name: Run synthetic change propagation tests
         working-directory: shell_integration/MacOSX/NextcloudFileProviderKit
         run: |
