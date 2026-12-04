@@ -58,7 +58,7 @@ Optional recommendations:
 
 Step by step instructions on how to build the client to contribute.
 
-1. Clone the Github repository: `git clone https://github.com/nextcloud/desktop.git`
+1. Clone the Github repository: `git clone https://github.com/claucambra/sloptop.git`
 2. Create build directory: `mkdir <build directory>`
 3. Navigate into build directory: `cd <build directory>`
 4. Compile: `cmake -S <cloned desktop repo> -B build -DCMAKE_PREFIX_PATH=<dependencies> -DCMAKE_BUILD_TYPE=Debug -DCMAKE_INSTALL_PREFIX=. -DNEXTCLOUD_DEV=ON`
