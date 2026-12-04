@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Sloptop contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Sloptop synthetic symbolic-link warning
+
+on:
+  push:
+    branches: [probe/sloptop-symbolic-link-activity]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sloptop-symbolic-link-activity
+  cancel-in-progress: true
+
+jobs:
+  candidate:
+    if: github.repository == 'claucambra/sloptop'
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90
+        with:
+          xcode-version: latest-stable
+      - name: Run synthetic item creation tests
+        working-directory: shell_integration/MacOSX/NextcloudFileProviderKit
+        run: |
+          xcodebuild test -scheme NextcloudFileProviderKit-Package \
+            -destination 'platform=macOS,name=My Mac' \
+            -only-testing:NextcloudFileProviderKitTests/ItemCreateTests

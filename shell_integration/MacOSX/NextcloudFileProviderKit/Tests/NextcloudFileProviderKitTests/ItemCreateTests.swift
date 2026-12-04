@@ -765,6 +765,105 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(proxy.captured.first?.reason, ItemExclusionReporter.reasonText(for: .bundle))
     }
 
+    func testCreateSymbolicLinkReportsNestedExclusionWithoutCreatingIt() async {
+        let folder = MockRemoteItem(
+            identifier: "symlink-test-folder",
+            name: "Reports",
+            remotePath: Self.account.davFilesUrl + "/Reports",
+            directory: true,
+            account: Self.account.ncKitAccount,
+            username: Self.account.username,
+            userId: Self.account.id,
+            serverUrl: Self.account.serverUrl
+        )
+        folder.parent = rootItem
+        rootItem.children = [folder]
+        let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("test-domain-symlink"), displayName: "test")
+        await assertSymbolicLinkCreateIsRefused(
+            parent: folder.toItemMetadata(account: Self.account),
+            domain: domain,
+            expectedCaptures: [
+                .init(
+                    relativePath: "Reports/shortcut",
+                    fileName: "shortcut",
+                    reason: ItemExclusionReporter.reasonText(for: .symbolicLink),
+                    domainIdentifier: domain.identifier.rawValue
+                )
+            ]
+        )
+        XCTAssertTrue(folder.children.isEmpty)
+    }
+
+    func testCreateSymbolicLinkWithoutDomainDoesNotReportExclusion() async {
+        var parent = SendableItemMetadata(ocId: "symlink-test-parent-no-domain", fileName: "Reports", account: Self.account)
+        parent.directory = true
+        parent.serverUrl = Self.account.davFilesUrl
+
+        await assertSymbolicLinkCreateIsRefused(parent: parent, domain: nil, expectedCaptures: [])
+    }
+
+    func testCreateSymbolicLinkOutsideFilesRootDoesNotReportExclusion() async {
+        var parent = SendableItemMetadata(ocId: "symlink-test-parent-outside-root", fileName: "Reports", account: Self.account)
+        parent.directory = true
+        // A sibling DAV path with a common prefix is not inside the account's files root.
+        parent.serverUrl = Self.account.davFilesUrl + "-other"
+        let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier("test-domain-symlink"), displayName: "test")
+
+        await assertSymbolicLinkCreateIsRefused(parent: parent, domain: domain, expectedCaptures: [])
+    }
+
+    private func assertSymbolicLinkCreateIsRefused(
+        parent: SendableItemMetadata,
+        domain: NSFileProviderDomain?,
+        expectedCaptures: [ExclusionCapturingAppProxy.Capture]
+    ) async {
+        Self.dbManager.addItemMetadata(parent)
+        XCTAssertNotNil(Self.dbManager.directoryMetadata(ocId: parent.ocId))
+        let rowsBefore = Set(Self.dbManager.allItemMetadatasForTesting().map(\.ocId))
+        let parentRevisionBefore = Self.dbManager.revisionsForTesting(ocId: parent.ocId)?.current
+        XCTAssertNotNil(parentRevisionBefore)
+        let remoteRootBefore = rootItem.children.map(\.identifier)
+
+        let itemId = "symlink-test-item"
+        var metadata = SendableItemMetadata(ocId: itemId, fileName: "shortcut", account: Self.account)
+        metadata.serverUrl = parent.remotePath()
+        metadata.contentType = UTType.symbolicLink.identifier
+
+        let proxy = ExclusionCapturingAppProxy()
+        let remote = MockRemoteInterface(account: Self.account, rootItem: rootItem)
+        let template = Item(
+            metadata: metadata,
+            parentItemIdentifier: NSFileProviderItemIdentifier(parent.ocId),
+            account: Self.account,
+            remoteInterface: remote,
+            dbManager: Self.dbManager
+        )
+        XCTAssertEqual(template.contentType, .symbolicLink)
+        let (item, error) = await Item.create(
+            basedOn: template,
+            contents: nil,
+            domain: domain,
+            account: Self.account,
+            remoteInterface: remote,
+            progress: Progress(),
+            dbManager: Self.dbManager,
+            appProxy: proxy,
+            log: FileProviderLogMock()
+        )
+
+        XCTAssertNil(item)
+        XCTAssertEqual((error as NSError?)?.domain, NSCocoaErrorDomain)
+        XCTAssertEqual((error as NSError?)?.code, NSFeatureUnsupportedError)
+        XCTAssertEqual(proxy.captured, expectedCaptures)
+        XCTAssertEqual(remote.readOperationCount, 0)
+        XCTAssertEqual(remote.downloadOperationCount, 0)
+        XCTAssertEqual(remote.uploadOperationCount, 0)
+        XCTAssertEqual(rootItem.children.map(\.identifier), remoteRootBefore)
+        XCTAssertEqual(Set(Self.dbManager.allItemMetadatasForTesting().map(\.ocId)), rowsBefore)
+        XCTAssertEqual(Self.dbManager.revisionsForTesting(ocId: parent.ocId)?.current, parentRevisionBefore)
+        XCTAssertFalse(Self.dbManager.isItemExcludedFromSync(ocId: itemId))
+    }
+
     /// An ignored plain file whose extension makes it count as a package, and whose name looks like an Office lock file, is excluded rather than handled as a lock file.
     func testCreateIgnoredPlainFileWithPackageExtensionIsNotHandledAsLockFile() async {
         let proxy = ExclusionCapturingAppProxy()

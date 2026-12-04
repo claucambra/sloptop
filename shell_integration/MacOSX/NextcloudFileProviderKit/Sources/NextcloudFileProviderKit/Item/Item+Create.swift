@@ -267,6 +267,43 @@ public extension Item {
         return (fpItem, nil)
     }
 
+    private static func reportUnsupportedSymbolicLink(
+        _ itemTemplate: NSFileProviderItem,
+        domain: NSFileProviderDomain?,
+        account: Account,
+        dbManager: FilesDatabaseManager,
+        appProxy: (any AppProtocol)?,
+        log: any FileProviderLogging
+    ) {
+        // Use the supplied name and a known DAV parent, not the contents URL or the link target.
+        guard let domain, let appProxy else { return }
+        let fileName = itemTemplate.filename
+        guard !fileName.contains("/") else { return }
+
+        let parentPath: String
+        if itemTemplate.parentItemIdentifier == .rootContainer {
+            parentPath = account.davFilesUrl
+        } else if let parent = dbManager.directoryMetadata(ocId: itemTemplate.parentItemIdentifier.rawValue),
+                  parent.account == account.ncKitAccount, !parent.deleted, !parent.isAtHoldingPath {
+            parentPath = parent.remotePath()
+        } else {
+            return
+        }
+
+        guard let relativePath = account.filesRootRelativePath(for: parentPath + "/" + fileName) else { return }
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+        guard let first = components.first, !first.contains(":"),
+              components.allSatisfy({
+                  !$0.isEmpty && $0 != "." && $0 != ".." && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+              })
+        else { return }
+
+        ItemExclusionReporter.report(
+            relativePath: relativePath, fileName: fileName, reason: .symbolicLink,
+            domainIdentifier: domain.identifier, appProxy: appProxy, log: log
+        )
+    }
+
     static func create(
         basedOn itemTemplate: NSFileProviderItem,
         fields _: NSFileProviderItemFields = NSFileProviderItemFields(),
@@ -289,6 +326,9 @@ public extension Item {
         guard itemTemplate.contentType != .symbolicLink else {
             logger.error(
                 "Cannot create item \(tempId), symbolic links not supported."
+            )
+            reportUnsupportedSymbolicLink(
+                itemTemplate, domain: domain, account: account, dbManager: dbManager, appProxy: appProxy, log: log
             )
             return (nil, NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
         }

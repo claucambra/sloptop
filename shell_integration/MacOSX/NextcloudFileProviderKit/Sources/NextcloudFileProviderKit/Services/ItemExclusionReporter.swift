@@ -16,6 +16,7 @@ import NextcloudFileProviderXPC
 enum ItemExclusionReporter {
     enum Reason {
         case bundle
+        case symbolicLink
         case excludedDestination
         case remoteDeletionFailed
 
@@ -27,6 +28,13 @@ enum ItemExclusionReporter {
                         bundle: .module,
                         value: "macOS bundles cannot be synchronized yet — they remain on this Mac only.",
                         comment: "Activity-view explanation when a macOS bundle is refused by the file provider extension."
+                    )
+                case .symbolicLink:
+                    NSLocalizedString(
+                        "SymbolicLinkExclusion.Reason",
+                        bundle: .module,
+                        value: "Symbolic links cannot be synchronized.",
+                        comment: "Activity-view explanation when a symbolic link is refused by the file provider extension."
                     )
                 case .excludedDestination:
                     NSLocalizedString(

@@ -1,6 +1,10 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "SymbolicLinkExclusion.Reason" : {
+      "comment" : "Activity-view explanation when a symbolic link is refused by the file provider extension.",
+      "extractionState" : "manual"
+    },
     "ExcludedDestination.Reason" : {
       "comment" : "Activity-view explanation when an item is moved into a folder excluded from synchronization.",
       "extractionState" : "manual"
