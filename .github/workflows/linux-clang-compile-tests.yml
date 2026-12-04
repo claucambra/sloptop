@@ -33,14 +33,37 @@ jobs:
           chown -R test:test .
           su -c 'xvfb-run ctest --output-on-failure' test
       - name: Analyze C++ code with clang-tidy
+        id: clang_tidy
+        shell: bash
         run: |
-          mkdir clang-tidy-result
-          run-clang-tidy -p build -header-filter='.*' -config-file .clang-tidy -export-fixes clang-tidy-result/fixes.yml || true
-      - name: Publish clang-tidy review
-        uses: platisd/clang-tidy-pr-comments@28cfb84edafa771c044bde7e4a2a3fae57463818 # v1.6.1 # >1.4.3 switches to composite method w/ a forced python version and breaks things: https://github.com/actions/setup-python/issues/871
+          report_dir=$(mktemp -d "$RUNNER_TEMP/sloptop-clang-tidy.XXXXXX")
+          printf 'report_dir=%s\n' "$report_dir" >> "$GITHUB_OUTPUT"
+          set +e
+          run-clang-tidy -p build -header-filter='.*' -config-file .clang-tidy -export-fixes "$report_dir/fixes.yml" 2>&1 | tee "$report_dir/analysis.log"
+          status=( "${PIPESTATUS[@]}" )
+          set -e
+          printf '%s\n' "${status[0]}" > "$report_dir/analyzer-exit-code.txt"
+          {
+            echo '### Clang-tidy (advisory findings)'
+            printf 'Analyzer exit code: `%s`. See the `clang-tidy-report-*` artifact for complete output and any suggested fixes.\n' "${status[0]}"
+            if (( status[0] != 0 )); then
+              echo 'Analysis did not complete successfully; this is not a clean result.'
+            fi
+            if (( status[1] != 0 )); then
+              echo 'Writing the diagnostic log failed; the report may be incomplete.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if (( status[0] != 0 )); then
+            echo '::warning title=Clang-tidy analysis incomplete::Clang-tidy exited nonzero. See the run summary and report for its exit code and diagnostics.'
+          fi
+          exit "${status[1]}"
+      - name: Upload clang-tidy report
+        if: ${{ !cancelled() && steps.clang_tidy.outputs.report_dir != '' && (steps.clang_tidy.outcome == 'success' || steps.clang_tidy.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          python_path: "/usr/bin/python3"
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          clang_tidy_fixes: clang-tidy-result/fixes.yml
-          request_changes: true
-          suggestions_per_comment: 10
+          name: clang-tidy-report-${{ github.run_attempt }}
+          path: |
+            ${{ steps.clang_tidy.outputs.report_dir }}/analysis.log
+            ${{ steps.clang_tidy.outputs.report_dir }}/analyzer-exit-code.txt
+            ${{ steps.clang_tidy.outputs.report_dir }}/fixes.yml
+          if-no-files-found: error
