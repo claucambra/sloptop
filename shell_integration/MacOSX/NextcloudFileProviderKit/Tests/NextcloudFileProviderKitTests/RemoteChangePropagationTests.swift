@@ -145,6 +145,85 @@ final class RemoteChangePropagationTests: NextcloudFileProviderKitTestCase {
 
     // MARK: - Tests
 
+    /// An extant share can be missing locally while a downloaded descendant is still materialized.
+    /// A transient failure repairing that one parent must not stall unrelated updates or consume the orphan.
+    func testWorkingSetDeliversHealthyUpdatesWhileExtantShareParentIsUnavailable() async throws {
+        let share = makeFolder(name: "extant-share", parent: rootItem, etag: "share-v1")
+        let orphan = makeFile(name: "orphan", parent: share, etag: "orphan-v1")
+        let healthy = makeFile(name: "healthy", parent: rootItem, etag: "healthy-v1")
+
+        // Do not seed the root or share: their discovery could heal the missing parent before delivery.
+        seed(orphan, downloaded: true)
+        seed(healthy, downloaded: true)
+        XCTAssertNil(Self.dbManager.itemMetadata(ocId: share.identifier))
+        orphan.versionIdentifier = "orphan-v2"
+        orphan.modificationDate = Date()
+        healthy.versionIdentifier = "healthy-v2"
+        healthy.modificationDate = Date()
+
+        let inputAnchor = Enumerator.syncAnchor(at: anchorDate, storeIdentity: Self.dbManager.storeIdentity)
+        let failingRemote = MockRemoteInterface(account: Self.account, rootItem: rootItem)
+        failingRemote.enumerateErrorBySuffix = [
+            "/extant-share": NKError(statusCode: 500, fallbackDescription: "Synthetic share metadata lookup failure")
+        ]
+        let recorder = EnumeratePathRecorder()
+        failingRemote.enumerateCallHandler = { path, depth, _, _, _, _, _, _ in
+            if depth == .target {
+                recorder.add(path)
+            }
+        }
+        let first = MockChangeObserver(enumerator: try Enumerator(
+            enumeratedItemIdentifier: .workingSet,
+            account: Self.account,
+            remoteInterface: failingRemote,
+            dbManager: Self.dbManager,
+            log: FileProviderLogMock()
+        ))
+        do {
+            try await first.enumerateChanges(from: inputAnchor)
+        } catch {
+            // Finish the rest of the assertions on the broken baseline, including the recovery control.
+            // A didUpdate followed by an error is not successful delivery.
+        }
+
+        XCTAssertTrue(recorder.paths.contains { $0.hasSuffix("/extant-share") }, "The failed read must be the depth-zero parent repair.")
+        XCTAssertNil(first.error, "An unrelated update must be delivered in a successfully finished batch.")
+        if let finished = first.finishes.last {
+            XCTAssertEqual(finished.anchor.rawValue, inputAnchor.rawValue, "Do not advance the final working-set anchor past the unresolved child.")
+        } else {
+            XCTFail("An update callback alone does not establish successful delivery.")
+        }
+        XCTAssertTrue(reportedIds(first).contains(healthy.identifier), "A failed parent recovery must not withhold an unrelated update.")
+        XCTAssertFalse(reportedIds(first).contains(orphan.identifier), "Do not emit a child with an unresolved parent.")
+        XCTAssertFalse(first.deletedItemIdentifiers.contains(NSFileProviderItemIdentifier(orphan.identifier)))
+        XCTAssertEqual(Self.dbManager.itemMetadata(ocId: orphan.identifier)?.deleted, false)
+
+        // Recover using a fresh observer and enumerator, and only the cursor the real caller would have.
+        // No remote versions change: once the parent read succeeds, the immediately following retry
+        // must replay the pending orphan rather than depending on another edit to rediscover it.
+        let retryAnchor = first.finishes.last?.anchor ?? inputAnchor
+        let recoveredRemote = MockRemoteInterface(account: Self.account, rootItem: rootItem)
+        let replay = MockChangeObserver(enumerator: try Enumerator(
+            enumeratedItemIdentifier: .workingSet,
+            account: Self.account,
+            remoteInterface: recoveredRemote,
+            dbManager: Self.dbManager,
+            log: FileProviderLogMock()
+        ))
+        try await replay.enumerateChanges(from: retryAnchor)
+        XCTAssertNotNil(replay.finishes.last?.anchor, "Recovery must finish successfully.")
+        let delivered = replay.changedItems.map(\.itemIdentifier.rawValue)
+        let parentIndex = try XCTUnwrap(delivered.firstIndex(of: share.identifier))
+        let childIndex = try XCTUnwrap(delivered.firstIndex(of: orphan.identifier))
+        XCTAssertLessThan(parentIndex, childIndex, "Report the recovered parent before the child.")
+        XCTAssertEqual(
+            replay.changedItems[childIndex].parentItemIdentifier,
+            NSFileProviderItemIdentifier(share.identifier)
+        )
+        XCTAssertFalse(replay.deletedItemIdentifiers.contains(NSFileProviderItemIdentifier(orphan.identifier)))
+        XCTAssertEqual(Self.dbManager.itemMetadata(ocId: orphan.identifier)?.deleted, false)
+    }
+
     /// Baseline (sanity): a downloaded (materialized) file that changed on the server is reported.
     /// Materialized files are PROPFIND'd at `.target` depth and re-stamped every scan, so this is
     /// expected to PASS — it confirms the harness and the happy path.
