@@ -1,0 +1,267 @@
+# SPDX-FileCopyrightText: 2026 Sloptop contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Prepare for Upstream
+
+on:
+  workflow_dispatch:
+    inputs:
+      fork_revision:
+        description: Full SHA on Sloptop master to prepare from
+        required: true
+        type: string
+      commits:
+        description: Full commit SHAs in dependency order, separated by spaces or commas
+        required: true
+        type: string
+
+# Candidate code never runs in either issue-writing job.
+permissions: {}
+
+jobs:
+  open-review:
+    if: github.repository == 'claucambra/sloptop' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    outputs:
+      issue: ${{ steps.open.outputs.result }}
+    steps:
+      - name: Open the fork review issue
+        id: open
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            // Reruns continue the same issue. Do not fetch or trust any issue body for instructions.
+            const title = `Upstream preparation: run ${context.runId}`;
+            if (Number(process.env.GITHUB_RUN_ATTEMPT) > 1) {
+              const { data: current } = await github.rest.issues.listForRepo({
+                ...context.repo, creator: 'github-actions[bot]', state: 'all',
+                sort: 'created', direction: 'desc', per_page: 100,
+              });
+              const original = current.find(issue => !issue.pull_request && issue.title === title);
+              if (!original) {
+                core.setFailed('Original review issue not found. Dispatch a fresh run rather than creating duplicate review issues.');
+                return;
+              }
+              return original.number;
+            }
+            try {
+              const { data: issue } = await github.rest.issues.create({
+                ...context.repo,
+                title,
+                body: `Preparing the proposed slice. [Workflow run and artifacts](${runUrl}). This will not open a PR or write to Nextcloud upstream.\n\nAssisted by OpenAI:ChatGPT`,
+              });
+              return issue.number;
+            } catch (error) {
+              core.setFailed(`Cannot open a review issue in Sloptop. Check that Issues are enabled and this job has issues: write. GitHub status: ${error.status ?? 'unknown'}.`);
+            }
+
+  prepare:
+    needs: open-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    outputs:
+      fork: ${{ steps.assemble.outputs.fork }}
+      base: ${{ steps.assemble.outputs.base }}
+      candidate: ${{ steps.assemble.outputs.candidate }}
+    steps:
+      - name: Assemble on current Nextcloud master
+        id: assemble
+        env:
+          FORK_REVISION: ${{ inputs.fork_revision }}
+          SELECTED_COMMITS: ${{ inputs.commits }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$FORK_REVISION" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "::error::Use the full 40-character SHA of the desired Sloptop master revision."
+            exit 1
+          fi
+          if [[ ${#SELECTED_COMMITS} -gt 1000 ]] || [[ ! "$SELECTED_COMMITS" =~ ^[[:xdigit:],[:blank:]]+$ ]]; then
+            echo "::error::List full commit SHAs separated by spaces or commas."
+            exit 1
+          fi
+          read -r -a commits <<< "${SELECTED_COMMITS//,/ }"
+          if (( ${#commits[@]} < 1 || ${#commits[@]} > 20 )); then
+            echo "::error::Select one to twenty commits in dependency order."
+            exit 1
+          fi
+          declare -A seen=()
+          for entry in "${commits[@]}"; do
+            if [[ ! "$entry" =~ ^[[:xdigit:]]{40}$ ]]; then
+              echo "::error::Every selected commit must use the full 40-character SHA."
+              exit 1
+            fi
+            entry=${entry,,}
+            if [[ ${seen[$entry]+yes} ]]; then
+              echo "::error::Select each commit only once."
+              exit 1
+            fi
+            seen[$entry]=1
+          done
+
+          mkdir -p "$RUNNER_TEMP/upstream-candidate" "$GITHUB_WORKSPACE/review"
+          cd "$RUNNER_TEMP/upstream-candidate"
+          git init -q
+          git config core.hooksPath /dev/null
+          git config commit.gpgsign false
+          git config user.name "Sloptop upstream preparation"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/nextcloud/desktop.git
+          git remote add fork https://github.com/claucambra/sloptop.git
+          git fetch --no-tags --filter=blob:none upstream refs/heads/master:refs/remotes/upstream/master
+          git fetch --no-tags --filter=blob:none fork refs/heads/master:refs/remotes/fork/master
+
+          base=$(git rev-parse refs/remotes/upstream/master)
+          fork=${FORK_REVISION,,}
+          printf 'base=%s\nfork=%s\n' "$base" "$fork" >> "$GITHUB_OUTPUT"
+          if ! git merge-base --is-ancestor "$fork" refs/remotes/fork/master; then
+            echo "::error::The pinned fork revision is not on Sloptop master."
+            exit 1
+          fi
+          git checkout -q --detach "$base"
+          for entry in "${commits[@]}"; do
+            entry=${entry,,}
+            if ! git merge-base --is-ancestor "$entry" "$fork"; then
+              echo "::error::Selected commit $entry is not in the pinned fork history."
+              exit 1
+            fi
+            if git merge-base --is-ancestor "$entry" "$base"; then
+              echo "::error::Selected commit $entry is already present upstream."
+              exit 1
+            fi
+            if [[ $(git rev-list --parents -n1 "$entry" | awk '{print NF}') != 2 ]]; then
+              echo "::error::Selected commit $entry needs exactly one parent; select individual changes, not merge commits."
+              exit 1
+            fi
+            if ! git cherry-pick -x "$entry"; then
+              git diff --name-only --diff-filter=U | sed 's/^/Conflicting file: /'
+              git cherry-pick --abort || true
+              echo "::error::Cannot replay $entry on pinned upstream master. Resolve the dependency, then dispatch a new slice."
+              exit 1
+            fi
+          done
+
+          git diff --check "$base" HEAD
+          if ! git diff --quiet "$base" HEAD -- .github/workflows .github/scripts/sloptop-upstream theme/colored/sloptop-icon.svg theme/colored/com.claudiocambra.sloptop-icon.svg theme/colored/AppIcon.icon/Assets/Sloptop-mark.svg; then
+            echo "::error::This slice contains fork automation or a Sloptop icon. Split out a source-only slice."
+            exit 1
+          fi
+          git diff --quiet "$base" HEAD && { echo "::error::The candidate has no net changes."; exit 1; }
+
+          candidate=$(git rev-parse HEAD)
+          printf 'candidate=%s\n' "$candidate" >> "$GITHUB_OUTPUT"
+          git update-ref refs/heads/upstream-candidate "$candidate"
+          git bundle create "$GITHUB_WORKSPACE/review/candidate.bundle" refs/heads/upstream-candidate "^$base"
+          git format-patch --stdout --binary "$base..HEAD" > "$GITHUB_WORKSPACE/review/candidate.patch"
+          git diff --stat "$base" HEAD > "$GITHUB_WORKSPACE/review/diffstat.txt"
+          printf 'Fork revision: %s\nUpstream base: %s\nCandidate: %s\nSelected commits: %s\n' "$fork" "$base" "$candidate" "${commits[*]}" > "$GITHUB_WORKSPACE/review/revisions.txt"
+
+      - name: Publish review candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-candidate
+          path: review/
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions: {}
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - name: Download candidate bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: upstream-candidate
+          path: review
+      - name: Verify and check out the exact candidate
+        shell: bash
+        env:
+          BASE: ${{ needs.prepare.outputs.base }}
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE" =~ ^[a-f0-9]{40}$ && "$CANDIDATE" =~ ^[a-f0-9]{40}$ ]]
+          git init -q candidate
+          git -C candidate config core.hooksPath /dev/null
+          git -C candidate fetch --depth 1 --no-tags https://github.com/nextcloud/desktop.git "$BASE"
+          test "$(git -C candidate rev-parse FETCH_HEAD)" = "$BASE"
+          git -C candidate bundle verify "$GITHUB_WORKSPACE/review/candidate.bundle"
+          git -C candidate fetch "$GITHUB_WORKSPACE/review/candidate.bundle" refs/heads/upstream-candidate
+          test "$(git -C candidate rev-parse FETCH_HEAD)" = "$CANDIDATE"
+          git -C candidate checkout -q --detach "$CANDIDATE"
+      - name: Configure, build, and run Linux CTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd candidate
+          cmake -S . -B /tmp/candidate-build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_UPDATER=ON \
+            -DBUILD_TESTING=ON -DCMAKE_CXX_FLAGS=-Werror
+          cmake --build /tmp/candidate-build
+          useradd -m -s /bin/bash candidate-test
+          chown -R candidate-test:candidate-test /tmp/candidate-build
+          su -s /bin/bash -c 'xvfb-run -a ctest --test-dir /tmp/candidate-build --output-on-failure --output-junit /tmp/candidate-build/ctest.xml' candidate-test
+      - name: Publish CTest results when available
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-ctest
+          path: /tmp/candidate-build/ctest.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  report:
+    needs: [open-review, prepare, linux]
+    if: always() && needs.open-review.result == 'success' && needs.open-review.outputs.issue != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Update the original review issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          ISSUE: ${{ needs.open-review.outputs.issue }}
+          FORK: ${{ needs.prepare.outputs.fork }}
+          BASE: ${{ needs.prepare.outputs.base }}
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+          ASSEMBLY: ${{ needs.prepare.result }}
+          LINUX: ${{ needs.linux.result }}
+        with:
+          script: |
+            const issue = Number(process.env.ISSUE);
+            if (!Number.isSafeInteger(issue) || issue < 1) {
+              core.setFailed('Invalid review issue number.');
+              return;
+            }
+            const sha = value => /^[a-f0-9]{40}$/.test(value || '') ? value : 'not available';
+            const assessment = process.env.ASSEMBLY !== 'success'
+              ? 'Candidate assembly did not complete. Check the assembly log for the invalid selection or conflict.'
+              : process.env.LINUX === 'success'
+                ? 'Candidate assembled; Linux configure, build and CTest passed. Human review is still required.'
+                : 'Candidate assembled; Linux validation did not pass. Inspect the failed job before review.';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.update({
+              ...context.repo,
+              issue_number: issue,
+              body: [
+                assessment,
+                '',
+                '- Fork revision: `' + sha(process.env.FORK) + '`',
+                '- Upstream base: `' + sha(process.env.BASE) + '`',
+                '- Candidate: `' + sha(process.env.CANDIDATE) + '`',
+                `- [Workflow logs and artifacts](${runUrl}) (patch, diffstat and revision manifest when assembly succeeds; CTest XML when available)`,
+                '',
+                'Not covered by this run: upstream-base comparison test run, macOS, Windows, packaging, installer/signing checks, and independent code review. No upstream writes were made.',
+                '',
+                'Assisted by OpenAI:ChatGPT',
+              ].join('\n'),
+            });
