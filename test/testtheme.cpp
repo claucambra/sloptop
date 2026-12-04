@@ -5,6 +5,15 @@
 
 #include <QTest>
 
+#if defined(Q_OS_LINUX) && !defined(TOKEN_AUTH_ONLY)
+#include <QDir>
+#include <QFile>
+#include <QIcon>
+#include <QPainter>
+#include <QSvgRenderer>
+#include <QTemporaryDir>
+#endif
+
 #include "config.h"
 #include "configfile.h"
 #include "iconutils.h"
@@ -38,6 +47,104 @@ private Q_SLOTS:
 
         QStandardPaths::setTestModeEnabled(true);
     }
+
+#if defined(Q_OS_LINUX) && !defined(TOKEN_AUTH_ONLY)
+    void testLinuxColoredSyncTrayIcon_data()
+    {
+        QTest::addColumn<bool>("trayFirst");
+        QTest::newRow("nontray first") << false;
+        QTest::newRow("tray first") << true;
+    }
+
+    void testLinuxColoredSyncTrayIcon()
+    {
+        QFETCH(bool, trayFirst);
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto themeName = u"tray-test"_s;
+        const auto themeDirectory = directory.filePath(themeName);
+        QVERIFY(QDir().mkpath(themeDirectory + u"/16x16/status"_s));
+        QFile index(themeDirectory + u"/index.theme"_s);
+        QVERIFY(index.open(QIODevice::WriteOnly));
+        const QByteArray themeIndex =
+            "[Icon Theme]\nName=Tray Test\nComment=Synthetic icon selection\nDirectories=16x16/status\n"
+            "[16x16/status]\nSize=16\nType=Fixed\nContext=Status\n";
+        QCOMPARE(index.write(themeIndex), themeIndex.size());
+        index.close();
+
+        const QSize iconSize(16, 16);
+        const auto syncName = u"state-sync"_s;
+        const auto okName = u"state-ok"_s;
+        QImage systemImage(iconSize, QImage::Format_ARGB32_Premultiplied);
+        systemImage.fill(Qt::magenta);
+        QVERIFY(systemImage.save(themeDirectory + u"/16x16/status/state-sync.png"_s));
+        QVERIFY(systemImage.save(themeDirectory + u"/16x16/status/state-ok.png"_s));
+
+        const auto oldName = QIcon::themeName();
+        const auto oldPaths = QIcon::themeSearchPaths();
+        const auto restoreTheme = qScopeGuard([&] {
+            QIcon::setThemeSearchPaths(oldPaths);
+            QIcon::setThemeName(oldName);
+        });
+        QIcon::setThemeSearchPaths({directory.path()});
+        QIcon::setThemeName(themeName);
+        QVERIFY(QIcon::hasThemeIcon(syncName));
+        QVERIFY(QIcon::hasThemeIcon(okName));
+
+        const auto oldSession = qgetenv("DESKTOP_SESSION");
+        const auto restoreSession = qScopeGuard([&] {
+            if (oldSession.isNull()) {
+                qunsetenv("DESKTOP_SESSION");
+            } else {
+                qputenv("DESKTOP_SESSION", oldSession);
+            }
+        });
+        qunsetenv("DESKTOP_SESSION");
+
+        // A fresh cache per row catches either call order without touching the application singleton.
+        struct TestIconTheme : OCC::Theme
+        {
+            using OCC::Theme::themeIcon;
+            using OCC::Theme::themeImagePath;
+        } theme;
+
+        constexpr auto format = QImage::Format_ARGB32_Premultiplied;
+        const auto imageFor = [&](const QIcon &icon) {
+            return icon.pixmap(iconSize, 1.0).toImage().convertToFormat(format);
+        };
+        const auto bundledPath = theme.themeImagePath(syncName, iconSize.width());
+        QImage bundledImage;
+        if (bundledPath.endsWith(u".svg"_s)) {
+            QSvgRenderer renderer(bundledPath);
+            QVERIFY(renderer.isValid());
+            bundledImage = QImage(iconSize, format);
+            bundledImage.fill(Qt::transparent);
+            QPainter painter(&bundledImage);
+            renderer.render(&painter);
+        } else {
+            bundledImage = QImage(bundledPath).convertToFormat(format);
+        }
+        QVERIFY(!bundledImage.isNull());
+        QVERIFY(bundledImage != systemImage);
+
+        const auto firstIcon = theme.themeIcon(syncName, trayFirst);
+        const auto secondIcon = theme.themeIcon(syncName, !trayFirst);
+        const auto trayIcon = trayFirst ? firstIcon : secondIcon;
+        const auto windowIcon = trayFirst ? secondIcon : firstIcon;
+        QVERIFY(trayIcon.name() != syncName);
+        QCOMPARE(imageFor(trayIcon), bundledImage);
+        QCOMPARE(windowIcon.name(), syncName);
+        QCOMPARE(imageFor(windowIcon), systemImage);
+        QCOMPARE(imageFor(theme.themeIcon(okName, true)), systemImage);
+
+        theme.setSystrayUseMonoIcons(true);
+        QCOMPARE(theme.themeIcon(syncName, true).name(), syncName);
+        QCOMPARE(imageFor(theme.themeIcon(syncName, true)), systemImage);
+        theme.setSystrayUseMonoIcons(false);
+        QCOMPARE(imageFor(theme.themeIcon(syncName, true)), bundledImage);
+    }
+#endif
 
     void testUpdateCheckUrlMatchesBranding()
     {
@@ -224,5 +331,9 @@ private Q_SLOTS:
     }
 };
 
+#if defined(Q_OS_LINUX) && !defined(TOKEN_AUTH_ONLY)
+QTEST_MAIN(TestTheme)
+#else
 QTEST_GUILESS_MAIN(TestTheme)
+#endif
 #include "testtheme.moc"

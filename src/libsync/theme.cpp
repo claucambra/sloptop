@@ -298,10 +298,20 @@ QIcon Theme::themeIcon(const QString &name, bool sysTray) const
         flavor = QLatin1String("colored");
     }
 
+    // A generic desktop theme icon can be too dark for the panel displaying it.
+#ifdef Q_OS_LINUX
+    const auto preferBundledIcon = sysTray && !_mono && name == QLatin1String("state-sync");
+#else
+    constexpr auto preferBundledIcon = false;
+#endif
+
     QString key = name + "," + flavor;
+    if (preferBundledIcon) {
+        key += QStringLiteral(",bundled");
+    }
     QIcon &cached = _iconCache[key];
     if (cached.isNull()) {
-        if (QIcon::hasThemeIcon(name)) {
+        if (!preferBundledIcon && QIcon::hasThemeIcon(name)) {
             // use from theme
             return cached = QIcon::fromTheme(name);
         }
@@ -321,7 +331,8 @@ QIcon Theme::themeIcon(const QString &name, bool sysTray) const
             return QPixmap(pixmapName);
         };
 
-        const auto useSvg = shouldPreferSvg();
+        // Rendering an invalid SVG into a QImage would otherwise leave a transparent icon.
+        const auto useSvg = shouldPreferSvg() && (!preferBundledIcon || renderer.isValid());
         const auto sizes = useSvg ? QVector<int>{ 16, 32, 64, 128, 256 }
                                   : QVector<int>{ 16, 22, 32, 48, 64, 128, 256, 512, 1024 };
         for (int size : sizes) {
@@ -337,6 +348,9 @@ QIcon Theme::themeIcon(const QString &name, bool sysTray) const
                 p.drawPixmap(px.rect(), mask, mask.rect());
             }
             cached.addPixmap(px);
+        }
+        if (preferBundledIcon && cached.isNull()) {
+            return cached = QIcon::fromTheme(name);
         }
     }
 
