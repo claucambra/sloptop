@@ -9,6 +9,7 @@
 #include <QStandardPaths>
 #include <QUrl>
 
+#include "config.h"
 #include "configfile.h"
 #include "managedsettingstestutils.h"
 #include "theme.h"
@@ -18,6 +19,12 @@ using namespace OCC;
 using namespace Qt::StringLiterals;
 
 Q_DECLARE_METATYPE(OCC::UriSchemeHandler::Action)
+
+static QUrl clientUrl(QStringView path)
+{
+    auto url = QStringLiteral(APPLICATION_URI_HANDLER_SCHEME "://");
+    return QUrl(url.append(path));
+}
 
 class TestUriSchemeHandler : public QObject
 {
@@ -50,67 +57,73 @@ private Q_SLOTS:
         QTest::addColumn<bool>("expectError");
 
         QTest::newRow("login")
-            << QUrl(QStringLiteral("nc://login/server:https://cloud.example.com"))
+            << clientUrl(u"login/server:https://cloud.example.com")
             << UriSchemeHandler::Action::Login
             << QUrl(QStringLiteral("https://cloud.example.com"))
             << false;
 
         QTest::newRow("login encoded server")
-            << QUrl(QStringLiteral("nc://login/server:https%3A%2F%2Fcloud.example.com"))
+            << clientUrl(u"login/server:https%3A%2F%2Fcloud.example.com")
             << UriSchemeHandler::Action::Login
             << QUrl(QStringLiteral("https://cloud.example.com"))
             << false;
 
         QTest::newRow("login uppercase host")
-            << QUrl(QStringLiteral("nc://LOGIN/server:https://cloud.example.com"))
+            << clientUrl(u"LOGIN/server:https://cloud.example.com")
             << UriSchemeHandler::Action::Login
             << QUrl(QStringLiteral("https://cloud.example.com"))
             << false;
 
         QTest::newRow("login missing server prefix")
-            << QUrl(QStringLiteral("nc://login/https://cloud.example.com"))
+            << clientUrl(u"login/https://cloud.example.com")
             << UriSchemeHandler::Action::Invalid
             << QUrl{}
             << true;
 
         QTest::newRow("login missing server url")
-            << QUrl(QStringLiteral("nc://login/server:"))
+            << clientUrl(u"login/server:")
             << UriSchemeHandler::Action::Invalid
             << QUrl{}
             << true;
 
         QTest::newRow("login relative server url")
-            << QUrl(QStringLiteral("nc://login/server:cloud.example.com"))
+            << clientUrl(u"login/server:cloud.example.com")
             << UriSchemeHandler::Action::Invalid
             << QUrl{}
             << true;
 
         QTest::newRow("login hostless server url")
-            << QUrl(QStringLiteral("nc://login/server:https://"))
+            << clientUrl(u"login/server:https://")
             << UriSchemeHandler::Action::Invalid
             << QUrl{}
             << true;
 
         QTest::newRow("login unsupported server url scheme")
-            << QUrl(QStringLiteral("nc://login/server:ftp://cloud.example.com"))
+            << clientUrl(u"login/server:ftp://cloud.example.com")
             << UriSchemeHandler::Action::Invalid
             << QUrl{}
             << true;
 
         QTest::newRow("old add account")
-            << QUrl(QStringLiteral("nc://addAccount/?serverUrl=https%3A%2F%2Fcloud.example.com"))
+            << clientUrl(u"addAccount/?serverUrl=https%3A%2F%2Fcloud.example.com")
             << UriSchemeHandler::Action::Invalid
             << QUrl{}
             << true;
 
         QTest::newRow("local edit")
-            << QUrl(QStringLiteral("nc://open/admin@cloud.example.com/Documents/file.txt?token=secret"))
+            << clientUrl(u"open/admin@cloud.example.com/Documents/file.txt?token=secret")
             << UriSchemeHandler::Action::OpenLocalEdit
             << QUrl{}
             << false;
 
+        QTest::newRow("unrelated scheme")
+            << QUrl(QStringLiteral("https://login/server:https://cloud.example.com"))
+            << UriSchemeHandler::Action::Invalid
+            << QUrl{}
+            << true;
+
         QTest::newRow("unknown action")
-            << QUrl(QStringLiteral("nc://unknown/"))
+            << clientUrl(u"unknown/")
             << UriSchemeHandler::Action::Invalid
             << QUrl{}
             << true;
@@ -148,12 +161,12 @@ private Q_SLOTS:
         theme->setOverrideServerUrl(QStringLiteral("https://cloud.example.com"));
         theme->setForceOverrideServerUrl(true);
 
-        const auto acceptedResult = UriSchemeHandler::parseUri(QUrl(QStringLiteral("nc://login/server:https://cloud.example.com/")));
+        const auto acceptedResult = UriSchemeHandler::parseUri(clientUrl(u"login/server:https://cloud.example.com/"));
         QCOMPARE(acceptedResult.action, UriSchemeHandler::Action::Login);
         QCOMPARE(acceptedResult.serverUrl, QUrl(QStringLiteral("https://cloud.example.com/")));
         QVERIFY(acceptedResult.error.isEmpty());
 
-        const auto rejectedResult = UriSchemeHandler::parseUri(QUrl(QStringLiteral("nc://login/server:https://unconfigured.example.com")));
+        const auto rejectedResult = UriSchemeHandler::parseUri(clientUrl(u"login/server:https://unconfigured.example.com"));
         QCOMPARE(rejectedResult.action, UriSchemeHandler::Action::Invalid);
         QVERIFY(!rejectedResult.error.isEmpty());
     }
@@ -175,12 +188,12 @@ private Q_SLOTS:
         theme->setOverrideServerUrl(QString{});
         theme->setForceOverrideServerUrl(false);
 
-        const auto acceptedResult = UriSchemeHandler::parseUri(QUrl(QStringLiteral("nc://login/server:https://configured.example.com")));
+        const auto acceptedResult = UriSchemeHandler::parseUri(clientUrl(u"login/server:https://configured.example.com"));
         QCOMPARE(acceptedResult.action, UriSchemeHandler::Action::Login);
         QCOMPARE(acceptedResult.serverUrl, QUrl(QStringLiteral("https://configured.example.com")));
         QVERIFY(acceptedResult.error.isEmpty());
 
-        const auto rejectedResult = UriSchemeHandler::parseUri(QUrl(QStringLiteral("nc://login/server:https://unconfigured.example.com")));
+        const auto rejectedResult = UriSchemeHandler::parseUri(clientUrl(u"login/server:https://unconfigured.example.com"));
         QCOMPARE(rejectedResult.action, UriSchemeHandler::Action::Invalid);
         QVERIFY(!rejectedResult.error.isEmpty());
     }
@@ -218,10 +231,10 @@ private Q_SLOTS:
             return sources;
         });
 
-        const auto configuredResult = UriSchemeHandler::parseUri(QUrl(u"nc://login/server:https://configured.example.com"_s));
+        const auto configuredResult = UriSchemeHandler::parseUri(clientUrl(u"login/server:https://configured.example.com"));
         QCOMPARE(configuredResult.action, UriSchemeHandler::Action::Login);
 
-        const auto otherResult = UriSchemeHandler::parseUri(QUrl(u"nc://login/server:https://unconfigured.example.com"_s));
+        const auto otherResult = UriSchemeHandler::parseUri(clientUrl(u"login/server:https://unconfigured.example.com"));
         QCOMPARE(otherResult.action, enforced ? UriSchemeHandler::Action::Invalid : UriSchemeHandler::Action::Login);
     }
 
@@ -242,12 +255,12 @@ private Q_SLOTS:
             "]"));
         theme->setForceOverrideServerUrl(true);
 
-        const auto acceptedResult = UriSchemeHandler::parseUri(QUrl(QStringLiteral("nc://login/server:https://secondary.example.com")));
+        const auto acceptedResult = UriSchemeHandler::parseUri(clientUrl(u"login/server:https://secondary.example.com"));
         QCOMPARE(acceptedResult.action, UriSchemeHandler::Action::Login);
         QCOMPARE(acceptedResult.serverUrl, QUrl(QStringLiteral("https://secondary.example.com")));
         QVERIFY(acceptedResult.error.isEmpty());
 
-        const auto rejectedResult = UriSchemeHandler::parseUri(QUrl(QStringLiteral("nc://login/server:https://unconfigured.example.com")));
+        const auto rejectedResult = UriSchemeHandler::parseUri(clientUrl(u"login/server:https://unconfigured.example.com"));
         QCOMPARE(rejectedResult.action, UriSchemeHandler::Action::Invalid);
         QVERIFY(!rejectedResult.error.isEmpty());
     }
