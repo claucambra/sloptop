@@ -138,7 +138,9 @@ extension Enumerator {
         var parentExists = [ParentLookup: Bool]()
         let missing = candidates.filter { metadata in
             let key = ParentLookup(account: metadata.account, urlBase: metadata.urlBase, userId: metadata.userId, path: Data(metadata.serverUrl.utf8))
-            if let exists = parentExists[key] { return !exists }
+            if let exists = parentExists[key] {
+                return !exists
+            }
             let exists = dbManager.parentItemIdentifierFromMetadata(metadata) != nil
             parentExists[key] = exists
             return !exists
@@ -185,7 +187,9 @@ extension Enumerator {
         let deletedIds = Set(deleted.map(\.ocId))
         func hasDeliverableParent(_ metadata: SendableItemMetadata) -> Bool {
             guard let parent = dbManager.parentItemIdentifierFromMetadata(metadata) else { return false }
-            if parent == .rootContainer || parent == .trashContainer { return true }
+            if parent == .rootContainer || parent == .trashContainer {
+                return true
+            }
             guard let directory = dbManager.itemMetadata(ocId: parent.rawValue) else { return false }
             return directory.directory && !directory.deleted && !directory.isAtHoldingPath
                 && directory.hasSameRemotePath(as: metadata.serverUrl) && !deletedIds.contains(parent.rawValue)

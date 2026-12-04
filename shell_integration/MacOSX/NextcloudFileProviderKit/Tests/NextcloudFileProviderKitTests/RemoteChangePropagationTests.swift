@@ -172,7 +172,7 @@ final class RemoteChangePropagationTests: NextcloudFileProviderKitTestCase {
                 recorder.add(path)
             }
         }
-        let first = MockChangeObserver(enumerator: try Enumerator(
+        let first = try MockChangeObserver(enumerator: Enumerator(
             enumeratedItemIdentifier: .workingSet,
             account: Self.account,
             remoteInterface: failingRemote,
@@ -203,7 +203,7 @@ final class RemoteChangePropagationTests: NextcloudFileProviderKitTestCase {
         // must replay the pending orphan rather than depending on another edit to rediscover it.
         let retryAnchor = first.finishes.last?.anchor ?? inputAnchor
         let recoveredRemote = MockRemoteInterface(account: Self.account, rootItem: rootItem)
-        let replay = MockChangeObserver(enumerator: try Enumerator(
+        let replay = try MockChangeObserver(enumerator: Enumerator(
             enumeratedItemIdentifier: .workingSet,
             account: Self.account,
             remoteInterface: recoveredRemote,
