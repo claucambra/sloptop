@@ -1254,6 +1254,7 @@ void User::slotAddError(const QString &folderAlias, const QString &message, Erro
         auto errorType = ActivityListModel::ErrorType::SyncError;
         // add 'other errors' to activity list
         switch (category) {
+        case ErrorCategory::VirtualFileDownload:
         case ErrorCategory::GenericError:
             errorType = ActivityListModel::ErrorType::SyncError;
             break;
@@ -1303,13 +1304,19 @@ void User::slotAddErrorToGui(const QString &folderAlias, const SyncFileItem::Sta
             activity._links = {buttonActivityLink};
         }
 
-        // Error notifications don't have ids by themselves so we will create one for it
-        activity._id = -static_cast<int>(qHash(activity._subject + activity._message));
+        // Keep one hydration failure per folder and file, even if retry details change.
+        if (category == ErrorCategory::VirtualFileDownload) {
+            const auto key = qHashMulti(0, QStringLiteral("virtual-file-download"), folderAlias, subject);
+            activity._id = -2 - static_cast<int>(key % 0x7FFFFFFEu);
+        } else {
+            activity._id = -static_cast<int>(qHash(activity._subject + activity._message));
+        }
 
         // add 'other errors' to activity list
         auto errorType = ActivityListModel::ErrorType::SyncError;
         switch (category)
         {
+        case ErrorCategory::VirtualFileDownload:
         case ErrorCategory::GenericError:
             errorType = ActivityListModel::ErrorType::SyncError;
             break;
@@ -1326,7 +1333,9 @@ void User::slotAddErrorToGui(const QString &folderAlias, const SyncFileItem::Sta
 
         _activityModel->addErrorToActivityList(activity, errorType);
 
-        showDesktopNotification(activity);
+        if (category != ErrorCategory::VirtualFileDownload) {
+            showDesktopNotification(activity);
+        }
 
         if (!_expiredActivitiesCheckTimer.isActive()) {
             _expiredActivitiesCheckTimer.start(expiredActivitiesCheckIntervalMsecs);
