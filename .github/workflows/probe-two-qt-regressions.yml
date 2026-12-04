@@ -14,14 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Compile focused baseline tests
         id: baseline
         shell: bash
         run: |
-          git show HEAD^:src/gui/infosettings.cpp > src/gui/infosettings.cpp
-          git show HEAD^:src/gui/infosettings.h > src/gui/infosettings.h
+          git -c safe.directory="$PWD" show 66147d167581e40d942432b64084cdbaa792417e:src/gui/infosettings.cpp > src/gui/infosettings.cpp
+          git -c safe.directory="$PWD" show 66147d167581e40d942432b64084cdbaa792417e:src/gui/infosettings.h > src/gui/infosettings.h
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_UPDATER=ON -DAPPLICATION_UPDATE_URL=https://updates.sloptop.invalid/ -DBUILD_TESTING=1
           cmake --build build --target SettingsDialogTest SyncEngineTest
       - name: Check updater link baseline fails for duplicate callbacks
@@ -52,8 +52,8 @@ jobs:
         if: ${{ !cancelled() && steps.baseline.outcome == 'success' }}
         shell: bash
         run: |
-          git show HEAD:src/gui/infosettings.cpp > src/gui/infosettings.cpp
-          git show HEAD:src/gui/infosettings.h > src/gui/infosettings.h
+          git -c safe.directory="$PWD" show HEAD:src/gui/infosettings.cpp > src/gui/infosettings.cpp
+          git -c safe.directory="$PWD" show HEAD:src/gui/infosettings.h > src/gui/infosettings.h
           cmake --build build --target SettingsDialogTest
           QT_QPA_PLATFORM=offscreen ./build/bin/SettingsDialogTest updateLinkOpensOnceAfterRefresh -v1 | tee /tmp/updater-candidate.log
           grep -F 'PASS   : TestSettingsDialog::updateLinkOpensOnceAfterRefresh()' /tmp/updater-candidate.log
