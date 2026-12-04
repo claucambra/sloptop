@@ -1,20 +1,20 @@
 # SPDX-FileCopyrightText: 2026 Sloptop contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
-name: Sloptop synthetic missing-parent probe
+name: Sloptop synthetic missing-parent candidate
 
 on:
   push:
-    branches: [probe/sloptop-11497]
+    branches: [probe/sloptop-11497-fix]
 
 permissions:
   contents: read
 
 concurrency:
-  group: sloptop-11497-probe
+  group: sloptop-11497-fix
   cancel-in-progress: true
 
 jobs:
-  baseline:
+  candidate:
     if: github.repository == 'claucambra/sloptop'
     runs-on: xcode-27
     timeout-minutes: 40
@@ -25,9 +25,9 @@ jobs:
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90
         with:
           xcode-version: latest-stable
-      - name: Run the synthetic baseline regression
+      - name: Run synthetic change propagation tests
         working-directory: shell_integration/MacOSX/NextcloudFileProviderKit
         run: |
           xcodebuild test -scheme NextcloudFileProviderKit-Package \
             -destination 'platform=macOS,name=My Mac' \
-            -only-testing:NextcloudFileProviderKitTests/RemoteChangePropagationTests/testWorkingSetDeliversHealthyUpdatesWhileExtantShareParentIsUnavailable
+            -only-testing:NextcloudFileProviderKitTests/RemoteChangePropagationTests
