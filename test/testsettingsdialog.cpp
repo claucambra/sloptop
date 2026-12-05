@@ -13,6 +13,7 @@
 #include "configfile.h"
 #include "creds/dummycredentials.h"
 #include "folderman.h"
+#include "folderstatusview.h"
 #include "systray.h"
 
 #if defined(BUILD_UPDATER) && defined(Q_OS_LINUX)
@@ -33,11 +34,14 @@
 #include <QLabel>
 #include <QScopeGuard>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
+#include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolBar>
+#include <QVBoxLayout>
 
 #if defined(BUILD_UPDATER) && defined(Q_OS_LINUX)
 class UpdateLinkReceiver : public QObject
@@ -236,6 +240,55 @@ private Q_SLOTS:
         shortcutsPanel->ensurePolished();
         statusPanel->ensurePolished();
         QCOMPARE(shortcutsPanel->palette().color(QPalette::Window), statusPanel->palette().color(QPalette::Window));
+    }
+
+    void folderKeyboardSearchRevealsCurrentRow()
+    {
+        using namespace Qt::StringLiterals;
+
+        QStandardItemModel model;
+        const auto first = new QStandardItem(u"Antelope"_s);
+        model.appendRow(first);
+        for (int row = 0; row < 40; ++row) {
+            first->appendRow(new QStandardItem(u"Folder %1"_s.arg(row)));
+        }
+        const auto last = new QStandardItem(u"Zebra"_s);
+        model.appendRow(last);
+
+        QScrollArea scrollArea;
+        scrollArea.setWidgetResizable(true);
+        scrollArea.resize(320, 160);
+        const auto page = new QWidget;
+        const auto layout = new QVBoxLayout(page);
+        const auto view = new OCC::FolderStatusView(page);
+        view->setHeaderHidden(true);
+        view->setModel(&model);
+        view->expand(first->index());
+        layout->addWidget(view);
+        scrollArea.setWidget(page);
+        scrollArea.show();
+        view->setFocus();
+
+        const auto visibleRow = [&](const QModelIndex &index) {
+            const auto row = view->visualRect(index);
+            const auto top = view->viewport()->mapTo(scrollArea.viewport(), row.topLeft()).y();
+            return row.isValid() && top >= 0 && top + row.height() <= scrollArea.viewport()->height();
+        };
+
+        QTRY_VERIFY(scrollArea.verticalScrollBar()->maximum() > 0);
+        QCOMPARE(view->verticalScrollBar()->maximum(), 0);
+        QCOMPARE(scrollArea.verticalScrollBar()->value(), 0);
+        view->setCurrentIndex(last->index());
+        QVERIFY(!visibleRow(last->index()));
+        QCOMPARE(scrollArea.verticalScrollBar()->value(), 0);
+
+        view->setCurrentIndex(first->index());
+        QVERIFY(visibleRow(first->index()));
+        QTest::keyClick(view, Qt::Key_Z);
+
+        QCOMPARE(view->currentIndex(), last->index());
+        QVERIFY(visibleRow(last->index()));
+        QVERIFY(scrollArea.verticalScrollBar()->value() > 0);
     }
 
     void moveFilesToTrashVfsWarningVisibility()

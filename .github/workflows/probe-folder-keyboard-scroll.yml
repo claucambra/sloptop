@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe folder-list keyboard scrolling
+on:
+  push:
+    branches:
+      - probe/sloptop-folder-keyboard-scroll
+permissions:
+  contents: read
+jobs:
+  regressions:
+    runs-on: ubuntu-latest
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check baseline row visibility failure
+        shell: bash
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          for file in src/gui/folderstatusview.cpp src/gui/folderstatusview.h; do
+            git show "20650efd64100e2f5745528d53a2015e8759235d:$file" > "$file"
+          done
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_UPDATER=ON -DAPPLICATION_UPDATE_URL=https://updates.sloptop.invalid/ -DBUILD_TESTING=1
+          cmake --build build --target SettingsDialogTest
+          set +e
+          xvfb-run ./build/bin/SettingsDialogTest folderKeyboardSearchRevealsCurrentRow -v1 > /tmp/folder-keyboard-scroll-baseline.log 2>&1
+          result=$?
+          set -e
+          cat /tmp/folder-keyboard-scroll-baseline.log
+          test "$result" -eq 1
+          grep -F 'FAIL!  : TestSettingsDialog::folderKeyboardSearchRevealsCurrentRow()' /tmp/folder-keyboard-scroll-baseline.log
+          grep -F "'visibleRow(last->index())' returned FALSE" /tmp/folder-keyboard-scroll-baseline.log
+      - name: Verify candidate and existing settings tests
+        shell: bash
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          for file in src/gui/folderstatusview.cpp src/gui/folderstatusview.h; do
+            git show "HEAD:$file" > "$file"
+          done
+          cmake --build build --target SettingsDialogTest
+          xvfb-run ./build/bin/SettingsDialogTest folderKeyboardSearchRevealsCurrentRow -v1 | tee /tmp/folder-keyboard-scroll-candidate.log
+          grep -F 'PASS   : TestSettingsDialog::folderKeyboardSearchRevealsCurrentRow()' /tmp/folder-keyboard-scroll-candidate.log
+          useradd -m -s /bin/bash test
+          chown -R test:test .
+          su -c "xvfb-run ctest --test-dir build -R '^SettingsDialogTest$' --output-on-failure" test

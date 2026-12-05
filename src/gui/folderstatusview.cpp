@@ -7,6 +7,7 @@
 #include "folderstatusdelegate.h"
 
 #include <QHeaderView>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSizePolicy>
 #include <QtGlobal>
@@ -48,6 +49,41 @@ QRect FolderStatusView::visualRect(const QModelIndex &index) const
         return FolderStatusDelegate::addButtonRect(rect, layoutDirection());
     }
     return rect;
+}
+
+void FolderStatusView::keyboardSearch(const QString &search)
+{
+    const auto previous = currentIndex();
+    QTreeView::keyboardSearch(search);
+
+    const auto current = currentIndex();
+    if (!current.isValid() || current == previous) {
+        return;
+    }
+
+    const auto row = visualRect(current);
+    if (!row.isValid()) {
+        return;
+    }
+
+    // This tree fits its rows; the settings page scrolls in an outer viewport.
+    for (auto ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
+        const auto scrollArea = qobject_cast<QScrollArea *>(ancestor);
+        if (!scrollArea || !scrollArea->widget() || !scrollArea->widget()->isAncestorOf(this)) {
+            continue;
+        }
+
+        const auto scrollViewport = scrollArea->viewport();
+        const auto top = viewport()->mapTo(scrollViewport, row.topLeft()).y();
+        const auto bottom = top + row.height();
+        const auto bar = scrollArea->verticalScrollBar();
+        if (top < 0) {
+            bar->setValue(bar->value() + top);
+        } else if (bottom > scrollViewport->height()) {
+            bar->setValue(bar->value() + bottom - scrollViewport->height());
+        }
+        break;
+    }
 }
 
 int FolderStatusView::visibleRowsHeight(const QModelIndex &parent) const
