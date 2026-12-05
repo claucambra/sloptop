@@ -9,10 +9,21 @@
 #include "accountmanager.h"
 #include "accountsettings.h"
 #include "common/vfs.h"
+#include "config.h"
 #include "configfile.h"
 #include "creds/dummycredentials.h"
 #include "folderman.h"
 #include "systray.h"
+
+#if defined(BUILD_UPDATER) && defined(Q_OS_LINUX)
+#include "infosettings.h"
+#include "updater/ocupdater.h"
+#include "updater/updater.h"
+
+#include <QDesktopServices>
+#include <QList>
+#include <QUrl>
+#endif
 
 #include <QAbstractButton>
 #include <QAction>
@@ -27,6 +38,22 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolBar>
+
+#if defined(BUILD_UPDATER) && defined(Q_OS_LINUX)
+class UpdateLinkReceiver : public QObject
+{
+    Q_OBJECT
+
+public:
+    QList<QUrl> urls;
+
+public Q_SLOTS:
+    void captureUrl(const QUrl &url)
+    {
+        urls.append(url);
+    }
+};
+#endif
 
 class TestSettingsDialog : public QObject
 {
@@ -54,6 +81,39 @@ private Q_SLOTS:
     {
         QApplication::setPalette(_originalPalette);
     }
+
+#if defined(BUILD_UPDATER) && defined(Q_OS_LINUX)
+    void updateLinkOpensOnceAfterRefresh()
+    {
+        const auto updater = qobject_cast<OCC::OCUpdater *>(OCC::Updater::instance());
+        if (!updater) {
+            QSKIP("This build has no OCUpdater instance");
+        }
+
+        const auto originalState = static_cast<OCC::OCUpdater::DownloadState>(updater->downloadState());
+        const auto restoreState = qScopeGuard([updater, originalState] {
+            updater->setDownloadState(originalState);
+        });
+        OCC::InfoSettings settings;
+        const auto label = settings.findChild<QLabel *>(QStringLiteral("updateStateLabel"));
+        QVERIFY(label);
+        QVERIFY(!label->openExternalLinks());
+
+        updater->setDownloadState(OCC::OCUpdater::CheckingServer);
+        updater->setDownloadState(OCC::OCUpdater::UpToDate);
+
+        UpdateLinkReceiver receiver;
+        const auto scheme = QStringLiteral("https");
+        QDesktopServices::setUrlHandler(scheme, &receiver, "captureUrl");
+        const auto clearUrlHandler = qScopeGuard([scheme] {
+            QDesktopServices::unsetUrlHandler(scheme);
+        });
+
+        const QUrl expectedUrl(QStringLiteral("https://example.invalid/download"));
+        Q_EMIT label->linkActivated(expectedUrl.toString());
+        QCOMPARE(receiver.urls, QList<QUrl>{expectedUrl});
+    }
+#endif
 
     void panelColors_data()
     {
