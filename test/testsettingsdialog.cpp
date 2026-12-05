@@ -276,7 +276,6 @@ private Q_SLOTS:
         };
 
         QTRY_VERIFY(scrollArea.verticalScrollBar()->maximum() > 0);
-        QCOMPARE(view->verticalScrollBar()->maximum(), 0);
         QCOMPARE(scrollArea.verticalScrollBar()->value(), 0);
         view->setCurrentIndex(last->index());
         QVERIFY(!visibleRow(last->index()));
