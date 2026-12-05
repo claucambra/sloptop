@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Check baseline persistence failure
         shell: bash
@@ -43,4 +43,7 @@ jobs:
           cmake --build build --target FolderManTest
           QT_QPA_PLATFORM=offscreen ./build/bin/FolderManTest testIgnoreHiddenFilesWithoutFolders -v1 | tee /tmp/ignore-hidden-candidate.log
           grep -F 'PASS   : TestFolderMan::testIgnoreHiddenFilesWithoutFolders()' /tmp/ignore-hidden-candidate.log
-          xvfb-run ctest --test-dir build -R '^FolderManTest$' --output-on-failure
+          useradd -m -s /bin/bash test
+          chown -R test:test .
+          su -c "xvfb-run ctest --test-dir build -R '^FolderManTest
+ --output-on-failure" test
