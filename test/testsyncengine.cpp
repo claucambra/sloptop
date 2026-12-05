@@ -1043,6 +1043,94 @@ private Q_SLOTS:
         QCOMPARE(nPUT, 3);
     }
 
+    void testAbortedDownloadDoesNotChangeErrorBlacklist_data()
+    {
+        QTest::addColumn<bool>("cancelLocally");
+        QTest::addColumn<bool>("existingEntry");
+        QTest::newRow("no-prior-error") << true << false;
+        QTest::newRow("expired-prior-error") << true << true;
+        QTest::newRow("server-error") << false << false;
+    }
+
+    void testAbortedDownloadDoesNotChangeErrorBlacklist()
+    {
+        QFETCH(bool, cancelLocally);
+        QFETCH(bool, existingEntry);
+        const auto path = u"file"_s;
+        bool aborted = false;
+        QObject replyOwner;
+        FakeFolder fakeFolder{FileInfo{}};
+        fakeFolder.remoteModifier().insert(path, 100);
+
+        if (existingEntry) {
+            SyncJournalErrorBlacklistRecord entry;
+            entry._file = path;
+            entry._retryCount = 2;
+            entry._errorString = u"Earlier error"_s;
+            entry._lastTryTime = 0;
+            entry._ignoreDuration = 0;
+            fakeFolder.syncJournal().setErrorBlacklistEntry(entry);
+            QVERIFY(fakeFolder.syncJournal().errorBlacklistEntry(path).isValid());
+        }
+
+        class DownloadWaitingForAbort : public FakeHangingReply
+        {
+        public:
+            DownloadWaitingForAbort(QNetworkAccessManager::Operation operation, QNetworkRequest request, QObject *parent, bool &aborted)
+                : FakeHangingReply(operation, withoutTimeout(request), parent)
+                , _aborted(aborted)
+            {
+                setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
+            }
+
+            void abort() override
+            {
+                _aborted = true;
+                FakeHangingReply::abort();
+            }
+
+        private:
+            static QNetworkRequest withoutTimeout(QNetworkRequest request)
+            {
+                request.setTransferTimeout(0);
+                return request;
+            }
+
+            bool &_aborted;
+        };
+
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation != QNetworkAccessManager::GetOperation || !request.url().path().endsWith(u'/' + path)) {
+                return nullptr;
+            }
+            if (!cancelLocally) {
+                return new FakeErrorReply(operation, request, &replyOwner, 500);
+            }
+            auto &engine = fakeFolder.syncEngine();
+            QMetaObject::invokeMethod(&engine, &SyncEngine::abort, Qt::QueuedConnection);
+            return new DownloadWaitingForAbort(operation, request, &replyOwner, aborted);
+        });
+
+        ItemCompletedSpy completed(fakeFolder);
+        QVERIFY(!fakeFolder.syncOnce());
+        QCOMPARE(aborted, cancelLocally);
+        const auto entry = fakeFolder.syncJournal().errorBlacklistEntry(path);
+        QCOMPARE(entry.isValid(), existingEntry || !cancelLocally);
+        if (existingEntry) {
+            QCOMPARE(entry._retryCount, 2);
+            QCOMPARE(entry._errorString, u"Earlier error"_s);
+            QCOMPARE(entry._lastTryTime, 0);
+            QCOMPARE(entry._ignoreDuration, 0);
+        } else if (!cancelLocally) {
+            QCOMPARE(entry._retryCount, 1);
+        }
+        if (cancelLocally) {
+            const auto item = completed.findItem(path);
+            QVERIFY(item);
+            QCOMPARE(item->_status, SyncFileItem::SoftError);
+        }
+    }
+
 #ifndef Q_OS_WIN
     void testPropagatePermissions()
     {

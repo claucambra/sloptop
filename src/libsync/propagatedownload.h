@@ -254,6 +254,7 @@ private:
     qint64 _resumeStart = 0;
     qint64 _downloadProgress = 0;
     QPointer<GETFileJob> _job;
+    QPointer<QNetworkReply> _replyAbortedByPropagator;
     QFile _tmpFile;
     bool _deleteExisting = false;
     bool _isEncrypted = false;

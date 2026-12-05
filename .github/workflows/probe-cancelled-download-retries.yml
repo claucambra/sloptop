@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe cancelled download retry bookkeeping
+on:
+  push:
+    branches:
+      - probe/sloptop-cancelled-download-retries
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm baseline cancellation changes retry bookkeeping
+        shell: bash
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          base=d10f92e79cee8885186b0b637a73867704112265
+          test "$(git rev-parse HEAD^)" = "$base"
+          for file in src/libsync/owncloudpropagator.{h,cpp} src/libsync/propagatedownload.{h,cpp}; do
+            git show "$base:$file" > "$file"
+          done
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_TESTING=1
+          cmake --build build --target SyncEngineTest
+          set +e
+          xvfb-run ./build/bin/SyncEngineTest testAbortedDownloadDoesNotChangeErrorBlacklist:no-prior-error -v1 > /tmp/cancel-download-baseline.log 2>&1
+          result=$?
+          set -e
+          cat /tmp/cancel-download-baseline.log
+          test "$result" -eq 1
+          grep -F 'FAIL!  : TestSyncEngine::testAbortedDownloadDoesNotChangeErrorBlacklist(no-prior-error)' /tmp/cancel-download-baseline.log
+          grep -F 'entry.isValid()' /tmp/cancel-download-baseline.log
+      - name: Verify cancellation, existing retry records, and genuine failure
+        shell: bash
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          for file in src/libsync/owncloudpropagator.{h,cpp} src/libsync/propagatedownload.{h,cpp}; do
+            git show "HEAD:$file" > "$file"
+          done
+          cmake --build build --target SyncEngineTest
+          xvfb-run ./build/bin/SyncEngineTest testAbortedDownloadDoesNotChangeErrorBlacklist -v1 | tee /tmp/cancel-download-candidate.log
+          for row in no-prior-error expired-prior-error server-error; do
+            grep -F "PASS   : TestSyncEngine::testAbortedDownloadDoesNotChangeErrorBlacklist($row)" /tmp/cancel-download-candidate.log
+          done
+          useradd -m -s /bin/bash test
+          chown -R test:test .
+          su -c "xvfb-run ctest --test-dir build -R '^SyncEngineTest$' --output-on-failure" test
