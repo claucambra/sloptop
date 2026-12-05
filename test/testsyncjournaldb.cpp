@@ -99,6 +99,82 @@ private Q_SLOTS:
         QVERIFY(!record.isValid());
     }
 
+    void testNonRecursiveDeleteCommitCount()
+    {
+        SyncJournalDb journal(_tempDir.filePath(u"dummy-delete-commit-count.db"_s));
+        QVERIFY(journal.checkConnect());
+
+        auto *const db = journal._db.sqliteDb();
+        QVERIFY(db != nullptr);
+        QCOMPARE(sqlite3_get_autocommit(db), 1);
+        {
+            SqlQuery query(journal._db);
+            query.prepare("PRAGMA journal_mode");
+            QVERIFY(query.exec());
+            QVERIFY(query.next().hasData);
+            QCOMPARE(query.stringValue(0).toLower(), u"wal"_s);
+        }
+
+        SyncJournalFileRecord row;
+        row._type = ItemTypeFile;
+        row._modtime = 123456789;
+        row._etag = "dummy-etag";
+        for (const auto &path : QByteArrayList{"dummy/implicit-1", "dummy/implicit-2", "dummy/batched-1", "dummy/batched-2", "dummy/keep"}) {
+            row._path = path;
+            row._fileId = "id-" + path;
+            QVERIFY(journal.setFileRecord(row));
+        }
+        journal.commit(u"dummy seed"_s, false);
+        QCOMPARE(sqlite3_get_autocommit(db), 1);
+
+        int commits = 0;
+        sqlite3_commit_hook(db, [](void *context) {
+            ++*static_cast<int *>(context);
+            return 0;
+        }, &commits);
+
+        // Keep assertions outside the hook's lifetime; a failing test must not leave
+        // a callback pointing at a dead stack variable on this connection.
+        const auto removedImplicit1 = journal.deleteFileRecord(u"dummy/implicit-1"_s, false);
+        const auto removedImplicit2 = journal.deleteFileRecord(u"dummy/implicit-2"_s, false);
+        const auto implicitCommits = commits;
+        const auto implicitAutocommit = sqlite3_get_autocommit(db);
+
+        commits = 0;
+        journal.startTransaction();
+        const auto batchedAutocommit = sqlite3_get_autocommit(db);
+        const auto removedBatched1 = journal.deleteFileRecord(u"dummy/batched-1"_s, false);
+        const auto removedBatched2 = journal.deleteFileRecord(u"dummy/batched-2"_s, false);
+        const auto beforeBatchCommit = commits;
+        journal.commit(u"dummy explicit batch"_s, false);
+        const auto batchedCommits = commits;
+        const auto finalAutocommit = sqlite3_get_autocommit(db);
+        sqlite3_commit_hook(db, nullptr, nullptr);
+
+        QVERIFY(removedImplicit1);
+        QVERIFY(removedImplicit2);
+        QVERIFY(removedBatched1);
+        QVERIFY(removedBatched2);
+        QCOMPARE(implicitAutocommit, 1);
+        QCOMPARE(implicitCommits, 2);
+        QCOMPARE(batchedAutocommit, 0);
+        QCOMPARE(beforeBatchCommit, 0);
+        QCOMPARE(batchedCommits, 1);
+        QCOMPARE(finalAutocommit, 1);
+
+        for (const auto &path : QByteArrayList{"dummy/implicit-1", "dummy/implicit-2", "dummy/batched-1", "dummy/batched-2"}) {
+            SyncJournalFileRecord actual;
+            QVERIFY(journal.getFileRecord(path, &actual));
+            QVERIFY(!actual.isValid());
+        }
+        SyncJournalFileRecord remaining;
+        QVERIFY(journal.getFileRecord(row._path, &remaining));
+        QVERIFY(remaining.isValid());
+        QCOMPARE(remaining._etag, row._etag);
+        QCOMPARE(remaining._fileId, row._fileId);
+        QCOMPARE(journal.getFileRecordCount(), 1);
+    }
+
     void testFolderQuota()
     {
         const auto bigFolderRecord = QByteArray("bigfolder");

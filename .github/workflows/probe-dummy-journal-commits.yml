@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe SQLite commits on a dummy journal
+on:
+  push:
+    branches:
+      - probe/sloptop-dummy-journal-commits
+permissions:
+  contents: read
+jobs:
+  mechanism:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the journal test
+        shell: bash
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_TESTING=1
+          cmake --build build --target SyncJournalDBTest
+      - name: Confirm common SQLite library and count dummy-row commits
+        shell: bash
+        run: |
+          exe=build/bin/SyncJournalDBTest
+          csync=build/bin/libsloptop_csync.so
+          for target in "$exe" "$csync"; do
+            readelf -d "$target" | grep -E 'NEEDED.*libsqlite3\.so'
+          done
+          sqlite_path() {
+            ldd "$1" | awk '$1 ~ /^libsqlite3\.so/ && $2 == "=>" { print $3; exit }'
+          }
+          exe_sqlite="$(sqlite_path "$exe")"
+          csync_sqlite="$(sqlite_path "$csync")"
+          test -f "$exe_sqlite"
+          test -f "$csync_sqlite"
+          test "$(realpath "$exe_sqlite")" = "$(realpath "$csync_sqlite")"
+          printf 'Shared SQLite library: %s\n' "$(realpath "$exe_sqlite")"
+          QT_QPA_PLATFORM=offscreen "$exe" testNonRecursiveDeleteCommitCount -v1 | tee /tmp/dummy-journal-commits.log
+          grep -F 'PASS   : TestSyncJournalDB::testNonRecursiveDeleteCommitCount()' /tmp/dummy-journal-commits.log
