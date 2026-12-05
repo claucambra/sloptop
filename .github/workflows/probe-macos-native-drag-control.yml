@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe hosted macOS native window dragging
+on:
+  push:
+    branches:
+      - probe/sloptop-macos-native-drag-control
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: xcode-27
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile and run isolated native title-bar control
+        shell: bash
+        run: |
+          sw_vers
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          xcrun swiftc -swift-version 5 -o "$dir/native-drag-control" test/probes/NativeDragControl.swift
+          set +e
+          "$dir/native-drag-control" > "$dir/result.log" 2>&1
+          result=$?
+          set -e
+          cat "$dir/result.log"
+          if [ "$result" -eq 2 ] && grep -q '^CONTROL_INCONCLUSIVE:' "$dir/result.log"; then
+            echo 'Native drag capability remains unverified.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            test "$result" -eq 0
+            grep -F 'CONTROL_PASS: native titlebar moved at unchanged size' "$dir/result.log"
+          fi
