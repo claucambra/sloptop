@@ -26,6 +26,9 @@ public:
     [[nodiscard]] QModelIndex indexAt(const QPoint &point) const override;
     [[nodiscard]] QRect visualRect(const QModelIndex &index) const override;
 
+protected:
+    void keyboardSearch(const QString &search) override;
+
 private:
     [[nodiscard]] int visibleRowsHeight(const QModelIndex &parent = {}) const;
 };
