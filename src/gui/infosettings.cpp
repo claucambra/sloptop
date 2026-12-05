@@ -159,9 +159,7 @@ void InfoSettings::slotUpdateInfo()
         Theme::replaceLinkColorStringBackgroundAware(status);
 
         _ui->updateStateLabel->setOpenExternalLinks(false);
-        connect(_ui->updateStateLabel, &QLabel::linkActivated, this, [](const QString &link) {
-            Utility::openBrowser(QUrl(link));
-        });
+        connect(_ui->updateStateLabel, &QLabel::linkActivated, this, &InfoSettings::openUpdateLink, Qt::UniqueConnection);
         _ui->updateStateLabel->setText(status);
         _ui->restartButton->setVisible(ocupdater->downloadState() == OCUpdater::DownloadComplete);
         _ui->updateButton->setEnabled(ocupdater->downloadState() != OCUpdater::CheckingServer &&
@@ -195,6 +193,11 @@ void InfoSettings::slotUpdateInfo()
     if (updatesSkipped) {
         _ui->updateButton->setEnabled(false);
     }
+}
+
+void InfoSettings::openUpdateLink(const QString &link)
+{
+    Utility::openBrowser(QUrl(link));
 }
 
 void InfoSettings::setAndCheckNewUpdateChannel(const QString &newChannel) {
