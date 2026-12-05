@@ -7,8 +7,10 @@
  * any purpose.
  */
 
+#include <QAction>
 #include <QApplication>
 #include <QDialog>
+#include <QPointer>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextEdit>
@@ -88,6 +90,51 @@ private Q_SLOTS:
         accountState->setStateForTesting(OCC::AccountState::SignedOut);
         QCOMPARE_EQ(accountState->state(), OCC::AccountState::SignedOut);
         AccountSettings a(accountState);
+    }
+
+    void test_retiringEncryptionActionButtonsStayHidden()
+    {
+        using namespace Qt::StringLiterals;
+
+        auto account = Account::create();
+        auto accountState = FakeAccountState(account);
+        accountState.setStateForTesting(AccountState::SignedOut);
+        QCOMPARE_EQ(accountState.state(), AccountState::SignedOut);
+        AccountSettings settings(&accountState);
+        const auto panel = settings.findChild<QWidget *>(u"encryptionMessage"_s);
+        const auto layout = settings.findChild<QLayout *>(u"encryptionMessageButtonsLayout"_s);
+        QVERIFY(panel);
+        QVERIFY(layout);
+
+        QAction retained(u"Original label"_s, panel);
+        panel->addAction(&retained);
+        settings.updateEncryptionMessageActions();
+
+        const QPointer<QPushButton> retired(panel->findChild<QPushButton *>());
+        QVERIFY(retired);
+        QVERIFY(!retired->isHidden());
+        QCOMPARE(retired->text(), retained.text());
+
+        QAction added(u"Another action"_s, panel);
+        panel->addAction(&added);
+        settings.updateEncryptionMessageActions();
+
+        QVERIFY(retired);
+        QVERIFY(retired->isHidden());
+        QCOMPARE(layout->indexOf(retired.data()), -1);
+        retained.setText(u"Updated label"_s);
+        QVERIFY(retired->isHidden());
+        QCOMPARE(retired->text(), u"Original label"_s);
+
+        int replacements = 0;
+        for (int i = 0; i < layout->count(); ++i) {
+            const auto button = qobject_cast<QPushButton *>(layout->itemAt(i)->widget());
+            if (button && button->text() == retained.text()) {
+                QVERIFY(!button->isHidden());
+                ++replacements;
+            }
+        }
+        QCOMPARE(replacements, 1);
     }
 
     void test_whenAccountStateIsConnected_doesNotCrash()
