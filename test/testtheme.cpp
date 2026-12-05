@@ -21,6 +21,7 @@
 #include "theme.h"
 #include "themeutils.h"
 
+#include <QPalette>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QStandardPaths>
@@ -46,6 +47,38 @@ private Q_SLOTS:
         OCC::Logger::instance()->setLogDebug(true);
 
         QStandardPaths::setTestModeEnabled(true);
+    }
+
+    void testSettingsPanelTextContrast_data()
+    {
+        QTest::addColumn<QString>("window");
+        QTest::addColumn<QString>("foreground");
+        QTest::addColumn<QString>("candidate");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("dark incompatible role") << u"#000000"_s << u"#ffffff"_s << u"#fdfdfd"_s << u"#0f0f0f"_s;
+        QTest::newRow("dark readable role") << u"#000000"_s << u"#ffffff"_s << u"#404040"_s << u"#404040"_s;
+        QTest::newRow("light incompatible role") << u"#ffffff"_s << u"#000000"_s << u"#101010"_s << u"#f7f7f7"_s;
+        QTest::newRow("preserve readable window") << u"#767676"_s << u"#ffffff"_s << u"#767676"_s << u"#767676"_s;
+        QTest::newRow("preserve after RGB rounding") << u"#0f8120"_s << u"#ffffff"_s << u"#0f8120"_s << u"#0f8120"_s;
+        QTest::newRow("preserve low-contrast palette") << u"#eeeeee"_s << u"#ffffff"_s << u"#dddddd"_s << u"#dddddd"_s;
+    }
+
+    void testSettingsPanelTextContrast()
+    {
+        QFETCH(QString, window);
+        QFETCH(QString, foreground);
+        QFETCH(QString, candidate);
+        QFETCH(QString, expected);
+
+        QPalette palette;
+        palette.setColor(QPalette::Window, QColor(window));
+        palette.setColor(QPalette::WindowText, QColor(foreground));
+#ifdef Q_OS_WIN
+        palette.setColor(QPalette::AlternateBase, QColor(candidate));
+#else
+        palette.setColor(QPalette::Light, QColor(candidate));
+#endif
+        QCOMPARE(OCC::Theme::settingsPanelColor(palette).name(), expected);
     }
 
 #if defined(Q_OS_LINUX) && !defined(TOKEN_AUTH_ONLY)
