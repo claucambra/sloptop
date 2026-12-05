@@ -49,6 +49,7 @@ class TestFolderMan: public QObject
     Q_OBJECT
 
     QPointer<FolderMan> _fm;
+    QTemporaryDir _noFoldersConfigDir;
     QList<QUrl> _openedInternalLinks;
 
     Q_INVOKABLE void captureInternalLink(const QUrl &url)
@@ -79,6 +80,33 @@ private Q_SLOTS:
     void cleanup()
     {
         ConfigFile::setDeviceSourcesFactory({});
+    }
+
+    void testIgnoreHiddenFilesWithoutFolders()
+    {
+        QVERIFY(_noFoldersConfigDir.isValid());
+        QVERIFY(ConfigFile::setConfDir(_noFoldersConfigDir.path()));
+        FolderMan::resetInstance();
+        const auto resetFolderMan = qScopeGuard([] {
+            FolderMan::resetInstance();
+        });
+
+        auto *folderMan = FolderMan::instance();
+        QVERIFY(folderMan->map().isEmpty());
+        QVERIFY(!folderMan->ignoreHiddenFiles());
+
+        folderMan->setIgnoreHiddenFiles(true);
+        QVERIFY(folderMan->ignoreHiddenFiles());
+
+        FolderMan::resetInstance();
+        folderMan = FolderMan::instance();
+        QVERIFY(folderMan->map().isEmpty());
+        QVERIFY(folderMan->ignoreHiddenFiles());
+
+        folderMan->setIgnoreHiddenFiles(false);
+        FolderMan::resetInstance();
+        folderMan = FolderMan::instance();
+        QVERIFY(!folderMan->ignoreHiddenFiles());
     }
 
     void internalLinkSocketAction()

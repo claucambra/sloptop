@@ -2159,8 +2159,7 @@ QString FolderMan::findGoodPathForNewSyncFolder(const QString &basePath, const Q
 bool FolderMan::ignoreHiddenFiles() const
 {
     if (_folderMap.empty()) {
-        // Currently no folders in the manager -> return default
-        return false;
+        return ConfigFile().ignoreHiddenFilesWithoutFolders();
     }
     // Since the hiddenFiles settings is the same for all folders, just return the settings of the first folder
     return _folderMap.begin().value()->ignoreHiddenFiles();
@@ -2168,8 +2167,11 @@ bool FolderMan::ignoreHiddenFiles() const
 
 void FolderMan::setIgnoreHiddenFiles(bool ignore)
 {
-    // Note that the setting will revert to 'true' if all folders
-    // are deleted...
+    if (_folderMap.empty()) {
+        ConfigFile().setIgnoreHiddenFilesWithoutFolders(ignore);
+        return;
+    }
+
     for (const auto folder : std::as_const(_folderMap)) {
         folder->setIgnoreHiddenFiles(ignore);
         folder->saveToSettings();

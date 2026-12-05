@@ -201,6 +201,19 @@ bool ConfigFile::setConfDir(const QString &value)
     return false;
 }
 
+bool ConfigFile::ignoreHiddenFilesWithoutFolders() const
+{
+    const QSettings settings(configFile(), QSettings::IniFormat);
+    return settings.value(ignoreHiddenFilesWithoutFoldersC, false).toBool();
+}
+
+void ConfigFile::setIgnoreHiddenFilesWithoutFolders(bool ignore)
+{
+    QSettings settings(configFile(), QSettings::IniFormat);
+    settings.setValue(ignoreHiddenFilesWithoutFoldersC, ignore);
+    settings.sync();
+}
+
 bool ConfigFile::optionalServerNotifications() const
 {
     QSettings settings(configFile(), QSettings::IniFormat);
