@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe Search QML hover stability
+on:
+  push:
+    branches:
+      - probe/sloptop-search-hover-stability
+permissions:
+  contents: read
+jobs:
+  repeat-search-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Repeat unmodified SearchQmlTest
+        shell: bash
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          test "$(git rev-parse HEAD^)" = "080303c12741332daecf81020d2675ae0bbb92b6"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_TESTING=1 -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake --build build --target SearchQmlTest
+          useradd -m -s /bin/bash test
+          chown -R test:test .
+          su -c "xvfb-run ctest --test-dir build --no-tests=error -R '^SearchQmlTest$' --output-on-failure --repeat until-fail:30" test
