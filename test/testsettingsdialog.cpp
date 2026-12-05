@@ -32,6 +32,8 @@
 #include <QFrame>
 #include <QGroupBox>
 #include <QLabel>
+#include <QPointer>
+#include <QPushButton>
 #include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -288,6 +290,57 @@ private Q_SLOTS:
         QCOMPARE(view->currentIndex(), last->index());
         QVERIFY(visibleRow(last->index()));
         QVERIFY(scrollArea.verticalScrollBar()->value() > 0);
+    }
+
+    void retiringEncryptionActionButtonsStayHidden()
+    {
+        using namespace Qt::StringLiterals;
+
+        auto account = OCC::Account::create();
+        account->setUrl(QUrl(u"https://cloud.example.invalid"_s));
+        account->setDavUser(u"alice"_s);
+        const auto manager = OCC::AccountManager::instance();
+        const auto accountState = manager->addAccount(account);
+        const auto removeAccount = qScopeGuard([manager, accountState] {
+            manager->removeAccountState(accountState);
+        });
+        QVERIFY(!accountState->isConnected());
+
+        OCC::AccountSettings settings(accountState);
+        const auto panel = settings.findChild<QWidget *>(u"encryptionMessage"_s);
+        const auto layout = settings.findChild<QLayout *>(u"encryptionMessageButtonsLayout"_s);
+        QVERIFY(panel);
+        QVERIFY(layout);
+
+        QAction retained(u"Original label"_s, panel);
+        panel->addAction(&retained);
+        settings.updateEncryptionMessageActions();
+
+        const QPointer<QPushButton> retired(panel->findChild<QPushButton *>());
+        QVERIFY(retired);
+        QVERIFY(!retired->isHidden());
+        QCOMPARE(retired->text(), retained.text());
+
+        QAction added(u"Another action"_s, panel);
+        panel->addAction(&added);
+        settings.updateEncryptionMessageActions();
+
+        QVERIFY(retired);
+        QVERIFY(retired->isHidden());
+        QCOMPARE(layout->indexOf(retired.data()), -1);
+        retained.setText(u"Updated label"_s);
+        QVERIFY(retired->isHidden());
+        QCOMPARE(retired->text(), u"Original label"_s);
+
+        int replacements = 0;
+        for (int i = 0; i < layout->count(); ++i) {
+            const auto button = qobject_cast<QPushButton *>(layout->itemAt(i)->widget());
+            if (button && button->text() == retained.text()) {
+                QVERIFY(!button->isHidden());
+                ++replacements;
+            }
+        }
+        QCOMPARE(replacements, 1);
     }
 
     void moveFilesToTrashVfsWarningVisibility()

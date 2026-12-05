@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe retiring account settings buttons
+on:
+  push:
+    branches:
+      - probe/sloptop-retiring-settings-buttons
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Reproduce the old button visibility bug
+        shell: bash
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          test "$(git rev-parse HEAD^)" = dbc6d9c02f1dd709322f55a7a48c16d038f49cf9
+          git show dbc6d9c02f1dd709322f55a7a48c16d038f49cf9:src/gui/accountsettings.cpp > src/gui/accountsettings.cpp
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_UPDATER=ON -DAPPLICATION_UPDATE_URL=https://updates.sloptop.invalid/ -DBUILD_TESTING=1
+          cmake --build build --target SettingsDialogTest
+          set +e
+          xvfb-run ./build/bin/SettingsDialogTest retiringEncryptionActionButtonsStayHidden -v1 > /tmp/retired-settings-baseline.log 2>&1
+          result=$?
+          set -e
+          cat /tmp/retired-settings-baseline.log
+          test "$result" -eq 1
+          grep -F 'FAIL!  : TestSettingsDialog::retiringEncryptionActionButtonsStayHidden()' /tmp/retired-settings-baseline.log
+          grep -F "retired->isHidden()" /tmp/retired-settings-baseline.log
+      - name: Verify the fix and its settings suite
+        shell: bash
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          git show HEAD:src/gui/accountsettings.cpp > src/gui/accountsettings.cpp
+          cmake --build build --target SettingsDialogTest
+          xvfb-run ./build/bin/SettingsDialogTest retiringEncryptionActionButtonsStayHidden -v1 | tee /tmp/retired-settings-candidate.log
+          grep -F 'PASS   : TestSettingsDialog::retiringEncryptionActionButtonsStayHidden()' /tmp/retired-settings-candidate.log
+          useradd -m -s /bin/bash test
+          chown -R test:test .
+          su -c "xvfb-run ctest --test-dir build -R '^SettingsDialogTest$' --output-on-failure" test
+
