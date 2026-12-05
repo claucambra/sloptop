@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe settings panel text contrast
+on:
+  push:
+    branches:
+      - probe/sloptop-setting-panel-contrast
+permissions:
+  contents: read
+jobs:
+  regressions:
+    runs-on: ubuntu-latest
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the existing palette chooser against new cases
+        shell: bash
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          git show 196f20c9e930a72f44862b5f7adb5305266164ff:src/libsync/theme.cpp > src/libsync/theme.cpp
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_UPDATER=ON -DAPPLICATION_UPDATE_URL=https://updates.sloptop.invalid/ -DBUILD_TESTING=1
+          cmake --build build --target ThemeTest SettingsDialogTest
+          set +e
+          QT_QPA_PLATFORM=offscreen ./build/bin/ThemeTest testSettingsPanelTextContrast -v1 > /tmp/contrast-baseline.log 2>&1
+          result=$?
+          set -e
+          cat /tmp/contrast-baseline.log
+          test "$result" -eq 4
+          grep -F 'FAIL!  : TestTheme::testSettingsPanelTextContrast(dark incompatible role)' /tmp/contrast-baseline.log
+          grep -F 'FAIL!  : TestTheme::testSettingsPanelTextContrast(light incompatible role)' /tmp/contrast-baseline.log
+          grep -F 'FAIL!  : TestTheme::testSettingsPanelTextContrast(preserve readable window)' /tmp/contrast-baseline.log
+      - name: Verify candidate cases and related suites
+        shell: bash
+        run: |
+          git -c safe.directory="$PWD" show HEAD:src/libsync/theme.cpp > src/libsync/theme.cpp
+          cmake --build build --target ThemeTest SettingsDialogTest
+          QT_QPA_PLATFORM=offscreen ./build/bin/ThemeTest testSettingsPanelTextContrast -v1 | tee /tmp/contrast-candidate.log
+          test "$(grep -c 'PASS   : TestTheme::testSettingsPanelTextContrast(' /tmp/contrast-candidate.log)" -eq 6
+          xvfb-run ctest --test-dir build -R '^(ThemeTest|SettingsDialogTest)$' --output-on-failure
