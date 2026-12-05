@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe Qt mnemonic dialog palette
+on:
+  push:
+    branches:
+      - probe/sloptop-11558-qt-dialog-palette
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run the palette and existing dialog regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          test "$(git rev-parse HEAD^)" = "e34626b3e312ee8cb8d74a511045a06c8483207f"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_TESTING=1
+          cmake --build build --target AccountSettingsTest
+          useradd -m -s /bin/bash test
+          chown -R test:test .
+          su -c 'xvfb-run ./build/bin/AccountSettingsTest test_mnemonicDialog_followsPaletteAtRuntime test_mnemonicDialog_wrapsLongMnemonic test_retiringEncryptionActionButtonsStayHidden -v1' test | tee /tmp/dialog-palette.log
+          for case in test_mnemonicDialog_followsPaletteAtRuntime test_mnemonicDialog_wrapsLongMnemonic test_retiringEncryptionActionButtonsStayHidden; do
+            grep -F "PASS   : TestAccountSettings::$case()" /tmp/dialog-palette.log
+          done
