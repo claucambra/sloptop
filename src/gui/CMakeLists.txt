@@ -326,6 +326,8 @@ IF( APPLE )
         macOS/trayaccountpopup/trayaccountpopupviewutils.mm
         macOS/trayaccountpopup/nchoverview.h
         macOS/trayaccountpopup/nchoverview.mm
+        macOS/trayaccountpopup/nchighlightview.h
+        macOS/trayaccountpopup/nchighlightview.mm
         macOS/trayaccountpopup/ncaccountrow.h
         macOS/trayaccountpopup/ncaccountrow.mm
         macOS/trayaccountpopup/ncactionrow.h
@@ -378,6 +380,7 @@ IF( APPLE )
         macOS/trayaccountpopup/trayaccountpopupimageutils.mm
         macOS/trayaccountpopup/trayaccountpopupviewutils.mm
         macOS/trayaccountpopup/nchoverview.mm
+        macOS/trayaccountpopup/nchighlightview.mm
         macOS/trayaccountpopup/ncaccountrow.mm
         macOS/trayaccountpopup/ncstaticinforow.mm
         macOS/trayaccountpopup/ncsectionheaderrow.mm
