@@ -2117,11 +2117,15 @@ void AccountSettings::setEncryptionMessageIcon(const QIcon &icon)
 
 void AccountSettings::updateEncryptionMessageActions()
 {
-    for (auto buttonIt = _encryptionMessageButtons.begin(); buttonIt != _encryptionMessageButtons.end(); ++buttonIt) {
-        _ui->encryptionMessageButtonsLayout->removeWidget(buttonIt.value());
-        buttonIt.value()->deleteLater();
+    // Retire these before hiding: their action can outlive the buttons.
+    decltype(_encryptionMessageButtons) retiredButtons;
+    retiredButtons.swap(_encryptionMessageButtons);
+    for (auto *button : retiredButtons) {
+        // The mnemonic dialog can open before the deferred deletion runs.
+        button->hide();
+        _ui->encryptionMessageButtonsLayout->removeWidget(button);
+        button->deleteLater();
     }
-    _encryptionMessageButtons.clear();
 
     const auto actions = _ui->encryptionMessage->actions();
     auto *layout = _ui->encryptionMessageButtonsLayout;
@@ -2144,7 +2148,10 @@ void AccountSettings::updateEncryptionMessageActions()
         button->setEnabled(action->isEnabled());
         button->setVisible(action->isVisible());
         connect(button, &QPushButton::clicked, action, &QAction::trigger);
-        connect(action, &QAction::changed, button, [button, action]() {
+        connect(action, &QAction::changed, button, [this, button, action]() {
+            if (_encryptionMessageButtons.value(action) != button) {
+                return;
+            }
             button->setText(action->text());
             button->setIcon(action->icon());
             button->setEnabled(action->isEnabled());
