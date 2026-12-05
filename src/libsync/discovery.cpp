@@ -371,6 +371,28 @@ bool ProcessDirectoryJob::handleExcluded(const QString &path, const Entries &ent
         Q_EMIT _discoveryData->seenLockedFile(_discoveryData->_localDir + path);
     }
 
+    if (excluded == CSYNC_FILE_EXCLUDE_LIST && !isBlacklisted && !isHidden
+        && _queryLocal == NormalQuery && _queryServer == NormalQuery
+        && _discoveryData->_listExclusiveFiles.isEmpty()
+        && !entries.localEntry.isValid() && !entries.serverEntry.isValid()
+        && entries.dbEntry.isValid() && entries.dbEntry._type == ItemTypeFile
+        && !entries.dbEntry.isE2eEncrypted() && entries.dbEntry.e2eMangledName().isEmpty()
+        && !isInsideEncryptedTree() && (!_dirItem || !_dirItem->isEncrypted())
+        && _discoveryData->_syncOptions._vfs->mode() == Vfs::Off
+        && entries.dbEntry._path == path.toUtf8()
+        && _currentFolder._original == _currentFolder._local
+        && _currentFolder._original == _currentFolder._server
+        && _currentFolder._original == _currentFolder._target) {
+        // Neither fresh listing contains this ignored file. Keep the rename check
+        // from processFile() and remove only the exact journal record.
+        if (_discoveryData->isRenamed(path)) {
+            qCDebug(lcDisco) << "Ignoring renamed";
+        } else {
+            removeStaleFileRecord(path, entries.dbEntry, false);
+        }
+        return true;
+    }
+
     if (excluded == CSYNC_NOT_EXCLUDED && !entries.localEntry.isSymLink) {
         return false;
     } else if (excluded == CSYNC_FILE_SILENTLY_EXCLUDED || excluded == CSYNC_FILE_EXCLUDE_AND_REMOVE) {
@@ -1240,6 +1262,18 @@ int64_t ProcessDirectoryJob::folderBytesAvailable(const SyncFileItemPtr &item, c
     return _dirItem->_folderQuota.bytesAvailable;
 }
 
+void ProcessDirectoryJob::removeStaleFileRecord(const QString &path, const SyncJournalFileRecord &dbEntry, bool recursively)
+{
+    qCInfo(lcDisco).nospace() << "Stale DB entry (missing local/server entries)"
+                             << " path=" << path
+                             << " db_etag=" << dbEntry._etag
+                             << " db_inode=" << dbEntry._inode;
+    if (!_discoveryData->_statedb->deleteFileRecord(path, recursively)) {
+        Q_EMIT _discoveryData->fatalError(tr("Error while deleting file record %1 from the database").arg(path), ErrorCategory::GenericError);
+        qCWarning(lcDisco) << "Failed to delete a file record from the local DB" << path;
+    }
+}
+
 void ProcessDirectoryJob::processFileAnalyzeLocalInfo(
     const SyncFileItemPtr &item, PathTuple path, const LocalInfo &localEntry,
     const RemoteInfo &serverEntry, const SyncJournalFileRecord &dbEntry, QueryMode recurseQueryServer)
@@ -1413,14 +1447,7 @@ void ProcessDirectoryJob::processFileAnalyzeLocalInfo(
             }
         } else if (noServerEntry) {
             // Not locally, not on the server. The entry is stale!
-            qCInfo(lcDisco).nospace() << "Stale DB entry (missing local/server entries)"
-                << " path=" << path._original
-                << " db_etag=" << dbEntry._etag
-                << " db_inode=" << dbEntry._inode;
-            if (!_discoveryData->_statedb->deleteFileRecord(path._original, true)) {
-                Q_EMIT _discoveryData->fatalError(tr("Error while deleting file record %1 from the database").arg(path._original), ErrorCategory::GenericError);
-                qCWarning(lcDisco) << "Failed to delete a file record from the local DB" << path._original;
-            }
+            removeStaleFileRecord(path._original, dbEntry, true);
             return;
         } else if (dbEntry._isLivePhoto && QMimeDatabase().mimeTypeForFile(item->_file).inherits(QStringLiteral("video/quicktime"))) {
             // This is a live photo's video file; the server won't allow deletion of this file
