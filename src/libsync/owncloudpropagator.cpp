@@ -254,8 +254,10 @@ void PropagateItemJob::done(const SyncFileItem::Status statusArg, const QString 
     case SyncFileItem::FatalError:
     case SyncFileItem::NormalError:
     case SyncFileItem::DetailError:
-        // Check the blacklist, possibly adjusting the item (including its status)
-        blacklistUpdate(propagator()->_journal, *_item);
+        if (!_preserveErrorBlacklistOnFailure) {
+            // Check the blacklist, possibly adjusting the item (including its status).
+            blacklistUpdate(propagator()->_journal, *_item);
+        }
         break;
     case SyncFileItem::Success:
     case SyncFileItem::Restoration:

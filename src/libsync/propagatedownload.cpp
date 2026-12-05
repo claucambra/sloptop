@@ -854,6 +854,15 @@ void PropagateDownloadFile::slotGetFinished()
             propagator()->_journal->setDownloadInfo(_item->_file, SyncJournalDb::DownloadInfo());
         }
 
+        auto *reply = job->reply();
+        if (err == QNetworkReply::OperationCanceledError && _replyAbortedByPropagator == reply
+            && job->errorStatus() == SyncFileItem::NoStatus && !reply->property(owncloudCustomSoftErrorStringC).isValid()
+            && (_item->_httpErrorCode == 0 || _item->_httpErrorCode / 100 == 2)) {
+            _preserveErrorBlacklistOnFailure = true;
+            done(SyncFileItem::SoftError, job->errorString(), ErrorCategory::NoError);
+            return;
+        }
+
         if (!_item->_directDownloadUrl.isEmpty() && err != QNetworkReply::OperationCanceledError) {
             // If this was with a direct download, retry without direct download
             qCWarning(lcPropagateDownload) << "Direct download of" << _item->_directDownloadUrl << "failed. Retrying through owncloud.";
@@ -865,7 +874,6 @@ void PropagateDownloadFile::slotGetFinished()
         // This gives a custom QNAM (by the user of libowncloudsync) to abort() a QNetworkReply in its metaDataChanged() slot and
         // set a custom error string to make this a soft error. In contrast to the default hard error this won't bring down
         // the whole sync and allows for a custom error message.
-        QNetworkReply *reply = job->reply();
         if (err == QNetworkReply::OperationCanceledError && reply->property(owncloudCustomSoftErrorStringC).isValid()) {
             job->setErrorString(reply->property(owncloudCustomSoftErrorStringC).toString());
             job->setErrorStatus(SyncFileItem::SoftError);
@@ -1424,7 +1432,14 @@ void PropagateDownloadFile::slotDownloadProgress(qint64 received, qint64)
 void PropagateDownloadFile::abort(PropagatorJob::AbortType abortType)
 {
     if (_job && _job->reply()) {
-        _job->reply()->abort();
+        auto *reply = _job->reply();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->isRunning() && reply->error() == QNetworkReply::NoError && _job->errorStatus() == SyncFileItem::NoStatus
+            && !reply->property(owncloudCustomSoftErrorStringC).isValid() && (status == 0 || status / 100 == 2)) {
+            // abort() may finish the reply synchronously.
+            _replyAbortedByPropagator = reply;
+        }
+        reply->abort();
     }
 
     if (abortType == AbortType::Asynchronous) {
