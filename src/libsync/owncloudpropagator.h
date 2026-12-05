@@ -184,6 +184,9 @@ protected:
 
     [[nodiscard]] bool hasEncryptedAncestor() const;
 
+    // An interrupted item is not a new failure or a successful retry.
+    bool _preserveErrorBlacklistOnFailure = false;
+
 protected Q_SLOTS:
     void slotRestoreJobFinished(OCC::SyncFileItem::Status status);
 
