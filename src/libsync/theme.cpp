@@ -25,6 +25,8 @@
 #include <QJsonArray>
 #include <QLoggingCategory>
 
+#include <cmath>
+
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -73,6 +75,21 @@ constexpr auto settingsPanelBackgroundRole = QPalette::Light;
 constexpr auto minimumSettingsPanelBrightnessDifference = 8;
 constexpr auto lightSettingsPanelForegroundFraction = 0.03;
 constexpr auto darkSettingsPanelForegroundFraction = 0.06;
+constexpr auto minimumSettingsPanelTextContrast = 4.5;
+
+double relativeLuminance(const QColor &color)
+{
+    const auto linear = [](double channel) {
+        return channel <= 0.04045 ? channel / 12.92 : std::pow((channel + 0.055) / 1.055, 2.4);
+    };
+    // Match the 8-bit RGB color used by the settings panel stylesheet.
+    return 0.2126 * linear(color.red() / 255.0) + 0.7152 * linear(color.green() / 255.0) + 0.0722 * linear(color.blue() / 255.0);
+}
+
+double contrastRatio(double first, double second)
+{
+    return (qMax(first, second) + 0.05) / (qMin(first, second) + 0.05);
+}
 
 QColor destructiveActionColor(const bool darkMode, const QRgb darkColor, const QRgb lightColor)
 {
@@ -995,19 +1012,27 @@ bool Theme::isDarkColor(const QColor &color)
 QColor Theme::settingsPanelColor(const QPalette &palette)
 {
     const auto windowColor = palette.color(QPalette::Window);
-    auto panelColor = palette.color(settingsPanelBackgroundRole);
-    if (qAbs(qGray(panelColor.rgb()) - qGray(windowColor.rgb())) >= minimumSettingsPanelBrightnessDifference) {
+    const auto panelColor = palette.color(settingsPanelBackgroundRole);
+    const auto foreground = palette.color(QPalette::WindowText);
+    const auto foregroundLuminance = relativeLuminance(foreground);
+    const auto hasReadableText = [foregroundLuminance](const QColor &background) {
+        return contrastRatio(relativeLuminance(background), foregroundLuminance) >= minimumSettingsPanelTextContrast;
+    };
+    const auto windowHasReadableText = hasReadableText(windowColor);
+    const auto panelIsDistinct = qAbs(qGray(panelColor.rgb()) - qGray(windowColor.rgb())) >= minimumSettingsPanelBrightnessDifference;
+    if (panelIsDistinct && (!windowHasReadableText || hasReadableText(panelColor))) {
         return panelColor;
     }
 
-    const auto foreground = palette.color(QPalette::WindowText);
     const auto fraction = isDarkColor(windowColor) ? darkSettingsPanelForegroundFraction : lightSettingsPanelForegroundFraction;
     const auto blend = [fraction](const auto background, const auto text) {
         return background * (1.0 - fraction) + text * fraction;
     };
-    return QColor::fromRgbF(blend(windowColor.redF(), foreground.redF()),
-                            blend(windowColor.greenF(), foreground.greenF()),
-                            blend(windowColor.blueF(), foreground.blueF()));
+    const auto fallback = QColor::fromRgbF(blend(windowColor.redF(), foreground.redF()),
+                                           blend(windowColor.greenF(), foreground.greenF()),
+                                           blend(windowColor.blueF(), foreground.blueF()));
+    // Do not drop a readable window palette below the contrast threshold.
+    return !windowHasReadableText || hasReadableText(fallback) ? fallback : windowColor;
 }
 
 QColor Theme::getBackgroundAwareLinkColor(const QColor &backgroundColor)
