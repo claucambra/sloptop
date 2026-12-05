@@ -181,6 +181,9 @@ public:
 
     static bool setConfDir(const QString &value);
 
+    [[nodiscard]] bool ignoreHiddenFilesWithoutFolders() const;
+    void setIgnoreHiddenFilesWithoutFolders(bool ignore);
+
     [[nodiscard]] bool optionalServerNotifications() const;
     void setOptionalServerNotifications(bool show);
 
@@ -339,6 +342,7 @@ public:
 
     static constexpr char clientVersionC[] = "clientVersion";
 
+    static constexpr char ignoreHiddenFilesWithoutFoldersC[] = "ignoreHiddenFilesWithoutFolders";
     static constexpr char isVfsEnabledC[] = "isVfsEnabled";
     static constexpr char launchOnSystemStartupC[] = "launchOnSystemStartup";
     static constexpr char monoIconsC[] = "monoIcons";
