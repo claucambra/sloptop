@@ -30,6 +30,7 @@ class QLabel;
 class QPushButton;
 class QIcon;
 class QFrame;
+class TestAccountSettings;
 
 namespace OCC {
 
@@ -49,6 +50,7 @@ class FolderStatusModel;
  */
 class AccountSettings : public QWidget
 {
+    friend class ::TestAccountSettings;
     Q_OBJECT
     Q_PROPERTY(AccountState* accountState MEMBER _accountState)
 
