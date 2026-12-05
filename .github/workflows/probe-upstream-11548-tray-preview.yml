@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Claudio Cambra
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Probe landed tray preview regressions
+on:
+  push:
+    branches:
+      - probe/sloptop-upstream-11548-tray-preview
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: ghcr.io/nextcloud/continuous-integration-client-qt6:client-sid-6.10.2-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run activity model and folder regressions
+        shell: bash
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+          test "$(git rev-parse HEAD^)" = "a00d84cc42d7c00b9eb4e47f5a53e5c1cb549d09"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_TESTING=1
+          cmake --build build --target ActivityListModelTest UserModelTest FolderTest
+          useradd -m -s /bin/bash test
+          chown -R test:test .
+          su -c "xvfb-run ctest --test-dir build --no-tests=error -V -R '^(ActivityListModelTest|UserModelTest|FolderTest)$'" test | tee /tmp/tray-preview.log
+          for case in testPreviewData_syncedFilesAddedOutOfOrder_newestPreviewed testPreviewData_whenReadAfterTimeBoundary_agesRefreshed; do
+            grep -F "PASS   : TestActivityListModel::$case()" /tmp/tray-preview.log
+          done
