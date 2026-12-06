@@ -34,6 +34,7 @@ jobs:
           ldconfig
       - name: Configure and compile
         run: |
+          export CMAKE_TEST_LAUNCHER="/bin/sh;$PWD/.github/scripts/run-linux-test.sh"
           mkdir build
           cd build
           # Compile and test the updater without contacting a release feed.
@@ -44,4 +45,19 @@ jobs:
           cd build
           useradd -m -s /bin/bash test
           chown -R test:test .
-          su -c 'xvfb-run ctest --output-on-failure' test
+          ctest --show-only=json-v1 > ctest-inventory.json
+          python3 - <<'PY'
+          import json
+
+          with open("ctest-inventory.json") as inventory:
+              tests = json.load(inventory)["tests"]
+          names = [test["name"] for test in tests]
+          if not names or len(names) != len(set(names)):
+              raise SystemExit("CTest inventory is empty or contains duplicate names")
+          for test in tests:
+              command = test.get("command", [])
+              if len(command) < 3 or command[0] != "/bin/sh" or not command[1].endswith("/.github/scripts/run-linux-test.sh"):
+                  raise SystemExit(f"Missing isolated launcher for {test['name']}")
+          print("Isolated CTest inventory:", ", ".join(sorted(names)))
+          PY
+          su -c 'ctest --output-on-failure --no-tests=error --parallel 4' test
