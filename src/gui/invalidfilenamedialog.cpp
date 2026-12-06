@@ -238,7 +238,7 @@ void InvalidFilenameDialog::useInvalidName()
 void InvalidFilenameDialog::accept()
 {
     auto *renameButton = _ui->buttonBox->button(QDialogButtonBox::Ok);
-    if (_renameInProgress || !renameButton->isEnabled() || !_ui->filenameLineEdit->isEnabled()) {
+    if (_rejectRequested || _renameInProgress || !renameButton->isEnabled() || !_ui->filenameLineEdit->isEnabled()) {
         return;
     }
 
@@ -254,6 +254,12 @@ void InvalidFilenameDialog::accept()
     connect(propfindJob, &PropfindJob::result, this, &InvalidFilenameDialog::onRemoteDestinationFileAlreadyExists);
     connect(propfindJob, &PropfindJob::finishedWithError, this, &InvalidFilenameDialog::onRemoteDestinationFileDoesNotExist);
     propfindJob->start();
+}
+
+void InvalidFilenameDialog::reject()
+{
+    _rejectRequested = true;
+    QDialog::reject();
 }
 
 void InvalidFilenameDialog::onFilenameLineEditTextChanged(const QString &text)
@@ -294,6 +300,10 @@ void InvalidFilenameDialog::onRemoteDestinationFileAlreadyExists(const QVariantM
 {
     Q_UNUSED(values);
 
+    if (_rejectRequested) {
+        return;
+    }
+
     _ui->errorLabel->setText(tr("Cannot rename file because a file with the same name does already exist on the server. Please pick another name."));
     finishRenameAttempt(false);
 }
@@ -301,6 +311,10 @@ void InvalidFilenameDialog::onRemoteDestinationFileAlreadyExists(const QVariantM
 void InvalidFilenameDialog::onRemoteDestinationFileDoesNotExist(QNetworkReply *reply)
 {
     Q_UNUSED(reply);
+
+    if (_rejectRequested) {
+        return;
+    }
 
     const auto propfindJob = new PropfindJob(_account, remoteFilePath(_originalFileName));
     connect(propfindJob, &PropfindJob::result, this, &InvalidFilenameDialog::onRemoteSourceFileAlreadyExists);
@@ -311,6 +325,10 @@ void InvalidFilenameDialog::onRemoteDestinationFileDoesNotExist(QNetworkReply *r
 void InvalidFilenameDialog::onRemoteSourceFileAlreadyExists(const QVariantMap &values)
 {
     Q_UNUSED(values);
+
+    if (_rejectRequested) {
+        return;
+    }
 
     // Remote source file exists. We need to start MoveJob to rename it
     const auto remoteSource = remoteFilePath(_originalFileName);
@@ -323,6 +341,10 @@ void InvalidFilenameDialog::onRemoteSourceFileAlreadyExists(const QVariantMap &v
 void InvalidFilenameDialog::onRemoteSourceFileDoesNotExist(QNetworkReply *reply)
 {
     Q_UNUSED(reply);
+
+    if (_rejectRequested) {
+        return;
+    }
 
     // It's a new file we've just created locally. We will attempt to rename it locally.
     const auto localSource = QDir::cleanPath(_folder->path() + _originalFileName);

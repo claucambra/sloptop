@@ -14,7 +14,9 @@
 #include <QLineEdit>
 #include <QList>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QPushButton>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -145,6 +147,100 @@ private Q_SLOTS:
         editor->setText(QStringLiteral("available.txt"));
         QVERIFY(rename()->isEnabled());
         QCOMPARE(destinationChecks.size(), 1);
+    }
+
+    void rejectStopsPendingRenameLookups_data()
+    {
+        QTest::addColumn<bool>("cancelAfterSourceProbe");
+        QTest::newRow("destination probe pending") << false;
+        QTest::newRow("source probe pending") << true;
+    }
+
+    void rejectStopsPendingRenameLookups()
+    {
+        QFETCH(bool, cancelAfterSourceProbe);
+        QTemporaryDir localDir;
+        QVERIFY(localDir.isValid());
+
+        QPointer<QNetworkReply> destinationReply;
+        QPointer<QNetworkReply> sourceReply;
+        auto destinationChecks = 0;
+        auto sourceChecks = 0;
+        auto moves = 0;
+        const auto originalName = QStringLiteral("trailing-period.");
+        const auto destinationName = QStringLiteral("available.txt");
+        auto fakeQnam = std::make_unique<FakeQNAM>(FileInfo{});
+        fakeQnam->currentRemoteState().mkdir(QStringLiteral("sync"));
+        fakeQnam->currentRemoteState().insert(QStringLiteral("sync/") + originalName);
+        auto account = Account::create();
+        account->setCredentials(new FakeCredentials{fakeQnam.get()});
+        account->setUrl(QUrl(QStringLiteral("http://127.0.0.1:1/owncloud")));
+        const auto accountState = AccountStatePtr(new FakeAccountState(account));
+
+        FolderDefinition definition;
+        definition.localPath = localDir.path();
+        definition.journalPath = QStringLiteral("sync.db");
+        definition.targetPath = QStringLiteral("/sync");
+        definition.alias = QStringLiteral("sync");
+        Folder folder(definition, accountState.data(), createVfsFromPlugin(Vfs::Off));
+
+        const auto destinationPath = Utility::concatUrlPath(account->davUrl(), QStringLiteral("/sync/") + destinationName).path();
+        const auto sourcePath = Utility::concatUrlPath(account->davUrl(), QStringLiteral("/sync/") + originalName).path();
+        auto *const manager = fakeQnam.get();
+        fakeQnam->setOverride([&, destinationPath, sourcePath, manager](const QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation != QNetworkAccessManager::CustomOperation) {
+                return nullptr;
+            }
+            const auto verb = request.attribute(QNetworkRequest::CustomVerbAttribute).toString();
+            if (verb == QStringLiteral("MOVE")) {
+                ++moves;
+                return new FakeErrorReply(operation, request, manager, 500);
+            }
+            if (verb == QStringLiteral("PROPFIND") && request.url().path() == destinationPath) {
+                ++destinationChecks;
+                destinationReply = new FakePropfindReply(manager->currentRemoteState(), operation, request, manager);
+                return destinationReply.data();
+            }
+            if (verb == QStringLiteral("PROPFIND") && request.url().path() == sourcePath) {
+                ++sourceChecks;
+                sourceReply = new FakePropfindReply(manager->currentRemoteState(), operation, request, manager);
+                return sourceReply.data();
+            }
+            return nullptr;
+        });
+
+        InvalidFilenameDialog dialog(account,
+                                     &folder,
+                                     folder.path() + originalName,
+                                     InvalidFilenameDialog::FileLocation::NewLocalFile,
+                                     InvalidFilenameDialog::InvalidMode::SystemInvalid);
+        const auto editor = dialog.findChild<QLineEdit *>(QStringLiteral("filenameLineEdit"));
+        QVERIFY(editor);
+        editor->setText(destinationName);
+        dialog.accept();
+        QCOMPARE(destinationChecks, 1);
+        QCOMPARE(sourceChecks, 0);
+        QVERIFY(destinationReply);
+
+        // FakePropfindReply posts its completion. Deliver only the selected reply's event.
+        if (cancelAfterSourceProbe) {
+            QCoreApplication::sendPostedEvents(destinationReply.data(), QEvent::MetaCall);
+            QCOMPARE(sourceChecks, 1);
+            QVERIFY(sourceReply);
+            QCOMPARE(moves, 0);
+        }
+
+        const QSignalSpy rejected(&dialog, &QDialog::rejected);
+        dialog.reject();
+        QCOMPARE(rejected.size(), 1);
+        const auto pendingReply = cancelAfterSourceProbe ? sourceReply : destinationReply;
+        if (pendingReply) {
+            QCoreApplication::sendPostedEvents(pendingReply.data(), QEvent::MetaCall);
+        }
+
+        QCOMPARE(destinationChecks, 1);
+        QCOMPARE(sourceChecks, cancelAfterSourceProbe ? 1 : 0);
+        QCOMPARE(moves, 0);
     }
 };
 
