@@ -147,6 +147,17 @@ Item {
         isLoading: false
     }
 
+    // A fixture-only target that confirms delivery of the pointer move out of the provider row.
+    Item {
+        id: neutralHoverTarget
+        x: 540
+        y: 70
+        width: 40
+        height: 40
+
+        HoverHandler { id: neutralHoverHandler }
+    }
+
     WizardButton {
         id: wizardHoverButton
 
@@ -769,13 +780,20 @@ Item {
             compare(resultDelegate.loadedItem.hoverEnabled, true)
             compare(findChild(resultDelegate.loadedItem, "providerHeaderIconTint"), null)
 
-            mouseMove(input, 1, 1)
-            mouseMove(input, 2, 2)
-            tryCompare(resultDelegate.loadedItem, "hovered", false)
-            compare(resultDelegate.loadedItem.background.color.toString(), "#00000000")
-            mouseMove(resultDelegate.loadedItem, 1, 1)
-            mouseMove(resultDelegate.loadedItem, 2, 2)
-            tryCompare(resultDelegate.loadedItem, "hovered", true)
+            const providerHeader = resultDelegate.loadedItem
+            tryCompare(providerHeader, "width", resultDelegate.width)
+            tryCompare(providerHeader, "visible", true)
+
+            mouseMove(providerHeader)
+            tryCompare(providerHeader, "hovered", true)
+            tryCompare(neutralHoverHandler, "hovered", false)
+            mouseMove(neutralHoverTarget)
+            tryCompare(neutralHoverHandler, "hovered", true)
+            tryCompare(providerHeader, "hovered", false)
+            compare(providerHeader.background.color.toString(), "#00000000")
+
+            mouseMove(providerHeader)
+            tryCompare(providerHeader, "hovered", true)
             compare(resultDelegate.loadedItem.background.color.toString(), Style.listItemHoverBackground.toString())
 
             mousePress(resultDelegate.loadedItem)
