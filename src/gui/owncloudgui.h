@@ -139,6 +139,8 @@ private Q_SLOTS:
     void slotLogout();
 
 private:
+    void setTrayToolTip(const QString &text);
+
     QPointer<Systray> _tray;
     QPointer<SettingsDialog> _settingsDialog;
     QPointer<LogBrowser> _logBrowser;

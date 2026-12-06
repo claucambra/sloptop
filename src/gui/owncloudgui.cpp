@@ -45,6 +45,7 @@
 #include "theme.h"
 #include "tray/trayaccountappsmodel.h"
 #include "tray/trayactivationpolicy.h"
+#include "traytooltipupdate.h"
 #include "wizard/accountwizardcontroller.h"
 
 #include "filesystem.h"
@@ -325,6 +326,15 @@ void ownCloudGui::slotNeedToAcceptTermsOfService(const OCC::AccountPtr &account,
     }
 }
 
+void ownCloudGui::setTrayToolTip(const QString &text)
+{
+#ifdef Q_OS_MACOS
+    updateTrayToolTipIfChanged(*_tray, text);
+#else
+    _tray->setToolTip(text);
+#endif
+}
+
 void ownCloudGui::slotComputeOverallSyncStatus()
 {
     bool allSignedOut = true;
@@ -418,7 +428,7 @@ void ownCloudGui::slotComputeOverallSyncStatus()
         for (const AccountStatePtr &a : problemAccounts) {
             accountNames.append(a->account()->displayName());
         }
-        _tray->setToolTip(tr("Disconnected from %1").arg(accountNames.join(QLatin1String(", "))));
+        setTrayToolTip(tr("Disconnected from %1").arg(accountNames.join(QLatin1String(", "))));
 #else
         QStringList messages;
         messages.append(tr("Disconnected from accounts:"));
@@ -431,18 +441,18 @@ void ownCloudGui::slotComputeOverallSyncStatus()
             }
             messages.append(message);
         }
-        _tray->setToolTip(messages.join(QLatin1String("\n\n")));
+        setTrayToolTip(messages.join(QLatin1String("\n\n")));
 #endif
         return;
     }
 
     if (allSignedOut) {
         _tray->setIcon(Theme::instance()->folderOfflineIcon(true));
-        _tray->setToolTip(tr("Please sign in"));
+        setTrayToolTip(tr("Please sign in"));
         return;
     } else if (allPaused) {
         _tray->setIcon(Theme::instance()->syncStateIcon(SyncResult::Paused, true));
-        _tray->setToolTip(tr("Account synchronization is disabled"));
+        setTrayToolTip(tr("Account synchronization is disabled"));
         return;
     }
 
@@ -527,9 +537,9 @@ void ownCloudGui::slotComputeOverallSyncStatus()
 #endif
         trayMessage = allStatusStrings.join(QLatin1String("\n"));
 #endif
-        _tray->setToolTip(trayMessage);
+        setTrayToolTip(trayMessage);
     } else {
-        _tray->setToolTip(tr("There are no sync folders configured."));
+        setTrayToolTip(tr("There are no sync folders configured."));
     }
 }
 
