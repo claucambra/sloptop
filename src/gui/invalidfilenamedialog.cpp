@@ -218,13 +218,37 @@ void InvalidFilenameDialog::allowRenaming()
     processLeadingOrTrailingSpacesError(fileName);
 }
 
+void InvalidFilenameDialog::finishRenameAttempt(bool canRetry)
+{
+    _ui->filenameLineEdit->setEnabled(true);
+    _ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(canRetry);
+    if (auto *useInvalidNameButton = _ui->buttonBox->button(QDialogButtonBox::No)) {
+        useInvalidNameButton->setEnabled(true);
+    }
+    _renameInProgress = false;
+}
+
 void InvalidFilenameDialog::useInvalidName()
 {
-    Q_EMIT acceptedInvalidName(_filePath);
+    if (!_renameInProgress) {
+        Q_EMIT acceptedInvalidName(_filePath);
+    }
 }
 
 void InvalidFilenameDialog::accept()
 {
+    auto *renameButton = _ui->buttonBox->button(QDialogButtonBox::Ok);
+    if (_renameInProgress || !renameButton->isEnabled() || !_ui->filenameLineEdit->isEnabled()) {
+        return;
+    }
+
+    _renameInProgress = true;
+    renameButton->setEnabled(false);
+    _ui->filenameLineEdit->setEnabled(false);
+    if (auto *useInvalidNameButton = _ui->buttonBox->button(QDialogButtonBox::No)) {
+        useInvalidNameButton->setEnabled(false);
+    }
+
     _newFilename = _relativeFilePath + _ui->filenameLineEdit->text().trimmed();
     const auto propfindJob = new PropfindJob(_account, remoteFilePath(_newFilename));
     connect(propfindJob, &PropfindJob::result, this, &InvalidFilenameDialog::onRemoteDestinationFileAlreadyExists);
@@ -234,6 +258,10 @@ void InvalidFilenameDialog::accept()
 
 void InvalidFilenameDialog::onFilenameLineEditTextChanged(const QString &text)
 {
+    if (_renameInProgress) {
+        return;
+    }
+
     const auto isNewFileNameDifferent = text != _originalFileName;
     const auto illegalContainedCharacters = getIllegalCharsFromString(text);
     const auto containsIllegalChars = !illegalContainedCharacters.empty() || text.endsWith(QLatin1Char('.'));
@@ -255,6 +283,7 @@ void InvalidFilenameDialog::onMoveJobFinished()
 
     if (error != QNetworkReply::NoError) {
         _ui->errorLabel->setText(tr("Could not rename file. Please make sure you are connected to the server."));
+        finishRenameAttempt(true);
         return;
     }
 
@@ -266,7 +295,7 @@ void InvalidFilenameDialog::onRemoteDestinationFileAlreadyExists(const QVariantM
     Q_UNUSED(values);
 
     _ui->errorLabel->setText(tr("Cannot rename file because a file with the same name does already exist on the server. Please pick another name."));
-    _ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(false);
+    finishRenameAttempt(false);
 }
 
 void InvalidFilenameDialog::onRemoteDestinationFileDoesNotExist(QNetworkReply *reply)
@@ -302,6 +331,7 @@ void InvalidFilenameDialog::onRemoteSourceFileDoesNotExist(QNetworkReply *reply)
     QString error;
     if (!FileSystem::rename(localSource, localDestionation, &error)) {
         _ui->errorLabel->setText(tr("Could not rename local file. %1").arg(error));
+        finishRenameAttempt(true);
         return;
     }
     QDialog::accept();
