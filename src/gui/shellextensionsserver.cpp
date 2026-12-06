@@ -238,8 +238,14 @@ void ShellExtensionsServer::processThumbnailRequest(QLocalSocket *socket, const 
         return;
     }
 
+    const auto numericFileId = record.numericFileId();
+    if (numericFileId.isEmpty()) {
+        sendEmptyDataAndCloseSession(socket);
+        return;
+    }
+
     QUrlQuery queryItems;
-    queryItems.addQueryItem(QStringLiteral("fileId"), record._fileId);
+    queryItems.addQueryItem(QStringLiteral("fileId"), QString::fromLatin1(numericFileId));
     queryItems.addQueryItem(QStringLiteral("x"), QString::number(thumbnailRequestInfo.size.width()));
     queryItems.addQueryItem(QStringLiteral("y"), QString::number(thumbnailRequestInfo.size.height()));
     queryItems.addQueryItem(QStringLiteral("a"), QStringLiteral("true")); // Keep aspect ratio
