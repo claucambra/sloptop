@@ -283,7 +283,7 @@
                  </sizepolicy>
                 </property>
                 <property name="text">
-                 <string>Unchecked folders will be &lt;b&gt;removed&lt;/b&gt; from your local file system and will not be synchronized to this computer anymore</string>
+                 <string>Unchecked folders will no longer sync to this computer. Synced files will be &lt;b&gt;removed&lt;/b&gt; from this computer, but ignored or other unsynced files may remain.</string>
                 </property>
                 <property name="textFormat">
                  <enum>Qt::TextFormat::RichText</enum>
