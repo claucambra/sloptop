@@ -15,6 +15,22 @@ RowLayout {
     spacing: Style.wizardFooterSpacing
     uniformCellSizes: true
 
+    // Give a cold browser launch time to appear without blocking retries for the whole authorization wait.
+    Timer {
+        id: browserLaunchGraceTimer
+        objectName: "browserLaunchGraceTimer"
+        interval: 3000
+        repeat: false
+    }
+
+    Connections {
+        target: root.controller
+
+        function onBrowserLaunchAccepted() {
+            browserLaunchGraceTimer.restart()
+        }
+    }
+
     WizardButton {
         enabled: !root.controller.busy
         text: qsTranslate("AccountWizardWindow", "Cancel")
@@ -33,7 +49,7 @@ RowLayout {
 
     WizardButton {
         primary: true
-        enabled: !root.controller.busy
+        enabled: !root.controller.busy && !browserLaunchGraceTimer.running
         text: qsTranslate("AccountWizardWindow", "Open")
         textSuffix: "\u2197"
         Layout.fillWidth: true

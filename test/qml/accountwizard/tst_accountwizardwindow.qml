@@ -34,6 +34,30 @@ Item {
         ClientCertificateDialog {}
     }
 
+    Component {
+        id: browserAuthControllerComponent
+
+        QtObject {
+            property bool busy: false
+            property url loginUrl: ""
+            property int openCount: 0
+            property int copyCount: 0
+            property int cancelCount: 0
+
+            signal browserLaunchAccepted()
+
+            function openBrowserLogin() { ++openCount }
+            function copyLoginLink() { ++copyCount }
+            function cancel() { ++cancelCount }
+        }
+    }
+
+    Component {
+        id: browserAuthFooterComponent
+
+        BrowserAuthFooter {}
+    }
+
     TestCase {
         id: testCase
 
@@ -231,6 +255,47 @@ Item {
             tryVerify(() => label.truncated)
             const rightEdge = button.mapToItem(wizard.contentItem, button.width, 0).x
             verify(rightEdge <= wizard.width - Style.wizardWindowMargin, "button overflows to " + rightEdge)
+        }
+
+        function test_browserLaunchGraceOnlyDisablesOpen() {
+            const controller = createTemporaryObject(browserAuthControllerComponent, testRoot)
+            verify(controller)
+            const footer = createTemporaryObject(browserAuthFooterComponent, testRoot, { controller: controller, width: 600 })
+            verify(footer)
+
+            const openButton = findVisibleButton(footer, "Open")
+            const copyButton = findVisibleButton(footer, "Copy link")
+            const cancelButton = findVisibleButton(footer, "Cancel")
+            const graceTimer = findChild(footer, "browserLaunchGraceTimer")
+            verify(openButton && copyButton && cancelButton && graceTimer)
+            compare(graceTimer.interval, 3000)
+            verify(!graceTimer.repeat)
+            verify(openButton.enabled)
+            verify(!copyButton.enabled)
+            verify(cancelButton.enabled)
+
+            openButton.click()
+            compare(controller.openCount, 1)
+            verify(openButton.enabled, "An attempted handoff does not start the grace period")
+
+            controller.loginUrl = "https://example.invalid/login"
+            controller.browserLaunchAccepted()
+            verify(graceTimer.running)
+            verify(!openButton.enabled)
+            verify(copyButton.enabled)
+            verify(cancelButton.enabled)
+            copyButton.click()
+            cancelButton.click()
+            compare(controller.copyCount, 1)
+            compare(controller.cancelCount, 1)
+            compare(controller.openCount, 1)
+
+            // Exercise real timer expiry without waiting for the full production interval.
+            graceTimer.interval = 1
+            tryCompare(openButton, "enabled", true)
+            verify(!graceTimer.running)
+            openButton.click()
+            compare(controller.openCount, 2)
         }
 
         // Escape and outside clicks close the dialog without Cancel; the input must still be cleared.

@@ -991,6 +991,7 @@ void AccountWizardController::startFlow2Auth()
     _flow2Auth = std::make_unique<Flow2Auth>(_account.data(), this);
     connect(_flow2Auth.get(), &Flow2Auth::result, this, &AccountWizardController::slotFlow2AuthResult, Qt::QueuedConnection);
     connect(_flow2Auth.get(), &Flow2Auth::statusChanged, this, &AccountWizardController::slotFlow2StatusChanged);
+    connect(_flow2Auth.get(), &Flow2Auth::browserLaunchAccepted, this, &AccountWizardController::browserLaunchAccepted);
 
     setBusy(false);
     setErrorText({});

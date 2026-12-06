@@ -54,6 +54,7 @@ Q_SIGNALS:
                 const QString &user = QString(), const QString &appPassword = QString());
 
     void statusChanged(const OCC::Flow2Auth::PollStatus status, int secondsLeft);
+    void browserLaunchAccepted();
 
 public Q_SLOTS:
     void slotPollNow();

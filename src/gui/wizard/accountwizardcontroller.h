@@ -229,6 +229,7 @@ Q_SIGNALS:
     void overrideServerSelectionChanged();
     void busyChanged();
     void authPollingChanged();
+    void browserLaunchAccepted();
     void errorTextChanged();
     void loginUrlChanged();
     void authStatusTextChanged();
