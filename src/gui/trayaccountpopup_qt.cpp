@@ -32,6 +32,7 @@
 #include <QModelIndex>
 #include <QPainter>
 #include <QPalette>
+#include <QPersistentModelIndex>
 #include <QPixmap>
 #include <QPointer>
 #include <QScreen>
@@ -821,6 +822,12 @@ void populateAccountMenu(QMenu *menu, const int userId, const bool fetchActivity
     addRecentActivities(menu, userId, userModel->data(userModelIndex, UserModel::RecentActivitiesRole).toList());
 }
 
+QIcon accountSyncStatusIcon(const UserModel *userModel, int row)
+{
+    const auto icon = iconFromImage(userModel->syncStatusIconForRow(row));
+    return icon.isNull() ? Theme::instance()->applicationIcon() : icon;
+}
+
 void populateTrayMenu(QMenu *menu, Systray *systray)
 {
     if (!systray) {
@@ -842,21 +849,21 @@ void populateTrayMenu(QMenu *menu, Systray *systray)
             const auto server = userModel->data(userModelIndex, UserModel::ServerRole).toString();
             const auto accountText = QStringLiteral("%1 (%2)").arg(fontMetric.elidedText(name, Qt::ElideMiddle, menuTextWidth(true) * 0.6),
                                                                    fontMetric.elidedText(server, Qt::ElideMiddle, menuTextWidth(true) * 0.35));
-            auto accountIcon = iconFromImage(userModel->syncStatusIconForRow(userId));
-            if (accountIcon.isNull()) {
-                accountIcon = Theme::instance()->applicationIcon();
-            }
-
-            const auto accountMenu = addSubMenu(menu, accountIcon, accountText);
+            const auto accountMenu = addSubMenu(menu, accountSyncStatusIcon(userModel, userId), accountText);
             setMinimumMenuWidth(accountMenu);
             populateAccountMenu(accountMenu, userId, false);
             QObject::connect(accountMenu, &QMenu::aboutToShow, accountMenu, [accountMenu, userId] {
                 populateAccountMenu(accountMenu, userId, true);
             });
+            const auto accountIndex = QPersistentModelIndex(userModelIndex);
             QObject::connect(userModel,
                 &QAbstractItemModel::dataChanged,
                 accountMenu,
-                [accountMenu, userId](const QModelIndex &topLeft, const QModelIndex &bottomRight, const QList<int> &roles) {
+                [menu, accountMenu, userModel, accountIndex, userId](const QModelIndex &topLeft, const QModelIndex &bottomRight, const QList<int> &roles) {
+                    if (menu->isVisible() && accountIndex.isValid() && accountIndex.row() >= topLeft.row() && accountIndex.row() <= bottomRight.row()
+                        && (roles.isEmpty() || roles.contains(UserModel::SyncStatusIconRole))) {
+                        accountMenu->menuAction()->setIcon(accountSyncStatusIcon(userModel, accountIndex.row()));
+                    }
                     if (!accountMenu->isVisible() || userId < topLeft.row() || userId > bottomRight.row()) {
                         return;
                     }

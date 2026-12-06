@@ -13,12 +13,16 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDir>
 #include <QFont>
+#include <QIcon>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
 #include <QPalette>
+#include <QPixmap>
 #include <QPointer>
 #include <QProxyStyle>
 #include <QScopeGuard>
@@ -49,11 +53,12 @@ class TestTrayAccountMenuQt : public QObject
     QTemporaryDir _configDir;
     FolderManTestHelper _folderManHelper;
     AccountState *_accountState = nullptr;
+    AccountState *_secondAccountState = nullptr;
     int _activityRequestCount = 0;
 
-    bool setConnectionStatus(const ConnectionValidator::Status status)
+    bool setConnectionStatus(const ConnectionValidator::Status status, AccountState *accountState = nullptr)
     {
-        return QMetaObject::invokeMethod(_accountState,
+        return QMetaObject::invokeMethod(accountState ? accountState : _accountState,
                                          "slotConnectionValidatorResult",
                                          Q_ARG(OCC::ConnectionValidator::Status, status),
                                          Q_ARG(QStringList, QStringList{}));
@@ -97,14 +102,27 @@ private Q_SLOTS:
         account->setCredentials(new FakeCredentials(network));
         _accountState = AccountManager::instance()->addAccount(account);
         QVERIFY(_accountState);
+
+        auto secondAccount = Account::create();
+        secondAccount->setUrl(QUrl(u"https://second.example.com"_s));
+        secondAccount->setDavUser(u"bob"_s);
+        const auto secondNetwork = new FakeQNAM({});
+        secondNetwork->setOverride([secondNetwork](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            return new FakeErrorReply(operation, request, secondNetwork, 404);
+        });
+        secondAccount->setCredentials(new FakeCredentials(secondNetwork));
+        _secondAccountState = AccountManager::instance()->addAccount(secondAccount);
+        QVERIFY(_secondAccountState);
+
         Q_EMIT AccountManager::instance()->accountListInitialized();
-        QCOMPARE(UserModel::instance()->rowCount(), 1);
+        QCOMPARE(UserModel::instance()->rowCount(), 2);
     }
 
     void init()
     {
         _activityRequestCount = 0;
         QVERIFY(setConnectionStatus(ConnectionValidator::Timeout));
+        QVERIFY(setConnectionStatus(ConnectionValidator::Timeout, _secondAccountState));
         QVERIFY(!UserModel::instance()->data(UserModel::instance()->index(0), UserModel::IsConnectedRole).toBool());
     }
 
@@ -115,6 +133,8 @@ private Q_SLOTS:
 
     void cleanupTestCase()
     {
+        AccountManager::instance()->removeAccountState(_secondAccountState);
+        _secondAccountState = nullptr;
         AccountManager::instance()->removeAccountState(_accountState);
         _accountState = nullptr;
     }
@@ -266,6 +286,87 @@ private Q_SLOTS:
             hasSearch |= action->text() == searchText;
         }
         QVERIFY(hasSearch);
+    }
+
+    void openMenuUpdatesOnlyChangedAccountIcon()
+    {
+        const auto folderMan = _folderManHelper.fm;
+        QVERIFY(folderMan->map().isEmpty());
+
+        const auto syncDir = QTemporaryDir{};
+        QVERIFY(syncDir.isValid());
+        const auto folders = QDir(syncDir.path());
+        QVERIFY(folders.mkpath(u"alice"_s));
+        QVERIFY(folders.mkpath(u"bob"_s));
+
+        // Use the real model and its folder-state signal, not a real sync job.
+        folderMan->setSyncEnabled(false);
+        const auto cleanupFolders = qScopeGuard([folderMan] {
+            folderMan->unloadAndDeleteAllFolders();
+            folderMan->setSyncEnabled(true);
+        });
+        QVERIFY(setConnectionStatus(ConnectionValidator::Connected));
+        QVERIFY(setConnectionStatus(ConnectionValidator::Connected, _secondAccountState));
+
+        const auto addFolder = [folderMan, &folders](AccountState *accountState, const QString &name) {
+            auto definition = FolderDefinition{};
+            definition.alias = name;
+            definition.localPath = FolderDefinition::prepareLocalPath(folders.filePath(name));
+            definition.targetPath = u"/"_s;
+            definition.virtualFilesMode = Vfs::Off;
+            return folderMan->addFolder(accountState, definition);
+        };
+        const auto firstFolder = addFolder(_accountState, u"alice"_s);
+        const auto secondFolder = addFolder(_secondAccountState, u"bob"_s);
+        QVERIFY(firstFolder);
+        QVERIFY(secondFolder);
+
+        firstFolder->setSyncState(SyncResult::Success);
+        secondFolder->setSyncState(SyncResult::Success);
+        Q_EMIT folderMan->folderSyncStateChange(firstFolder);
+        Q_EMIT folderMan->folderSyncStateChange(secondFolder);
+
+        auto menu = QMenu{};
+        setupQtTrayContextMenu(&menu, Systray::instance());
+        menu.popup(QPoint{});
+        QVERIFY(menu.isVisible());
+        const auto actions = menu.actions();
+        QVERIFY(actions.size() >= 2);
+        const auto firstAction = QPointer<QAction>(actions.at(0));
+        const auto secondAction = QPointer<QAction>(actions.at(1));
+        QVERIFY(firstAction->menu());
+        QVERIFY(secondAction->menu());
+        QVERIFY(!firstAction->menu()->isVisible());
+        QVERIFY(!secondAction->menu()->isVisible());
+
+        const auto iconImage = [](const QIcon &icon) {
+            // Match the source size used by UserModel::syncStatusIconForRow.
+            constexpr auto size = 18;
+            return icon.pixmap(size, size).toImage();
+        };
+        const auto userModel = UserModel::instance();
+        const auto firstBefore = iconImage(firstAction->icon());
+        const auto secondBefore = iconImage(secondAction->icon());
+        const auto modelSecondBefore = userModel->syncStatusIconForRow(1);
+        QVERIFY(!firstBefore.isNull());
+        QVERIFY(!modelSecondBefore.isNull());
+        QCOMPARE(secondBefore, iconImage(QIcon(QPixmap::fromImage(modelSecondBefore))));
+
+        secondFolder->setSyncState(SyncResult::SyncRunning);
+        Q_EMIT folderMan->folderSyncStateChange(secondFolder);
+
+        const auto modelSecondAfter = userModel->syncStatusIconForRow(1);
+        QVERIFY(!modelSecondAfter.isNull());
+        QVERIFY(modelSecondAfter != modelSecondBefore);
+        QVERIFY(firstAction);
+        QVERIFY(secondAction);
+        QCOMPARE(menu.actions(), actions);
+        QVERIFY(menu.isVisible());
+        QVERIFY(!firstAction->menu()->isVisible());
+        QVERIFY(!secondAction->menu()->isVisible());
+        QCOMPARE(iconImage(firstAction->icon()), firstBefore);
+        QCOMPARE(iconImage(secondAction->icon()), iconImage(QIcon(QPixmap::fromImage(modelSecondAfter))));
+        QVERIFY(iconImage(secondAction->icon()) != secondBefore);
     }
 
     void openingUnchangedMenuKeepsActions()
