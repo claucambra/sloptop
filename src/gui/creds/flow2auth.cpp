@@ -137,6 +137,8 @@ void Flow2Auth::fetchNewToken(const TokenAction action)
                 // We cannot open the browser, then we claim we don't support Flow2Auth.
                 // Our UI callee will ask the user to copy and open the link.
                 Q_EMIT result(NotSupported);
+            } else {
+                Q_EMIT browserLaunchAccepted();
             }
             break;
         case actionCopyLinkToClipboard:
