@@ -101,6 +101,17 @@ jobs:
           rm craft-build-${{ inputs.buildFileProviderModule }}.tar.gz
 
       - name: Run tests
+        id: ctest
         run: |
           cd ${{ github.workspace }}/${{ inputs.CRAFT_TARGET }}/build/nextcloud-client/work/build
           ctest --output-on-failure --output-junit testResult.xml --parallel 4
+
+      - name: Upload failed macOS test results
+        if: ${{ !cancelled() && steps.ctest.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-ctest-${{ inputs.buildFileProviderModule }}-${{ github.run_attempt }}
+          path: ${{ github.workspace }}/${{ inputs.CRAFT_TARGET }}/build/nextcloud-client/work/build/testResult.xml
+          if-no-files-found: warn
+          retention-days: 3
