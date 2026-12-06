@@ -113,12 +113,13 @@ private Q_SLOTS:
         const auto buttons = dialog.findChild<QDialogButtonBox *>(QStringLiteral("buttonBox"));
         QVERIFY(editor);
         QVERIFY(buttons);
-        const auto rename = buttons->button(QDialogButtonBox::Ok);
-        const auto cancel = buttons->button(QDialogButtonBox::Cancel);
-        QVERIFY(rename);
-        QVERIFY(cancel);
+        // Editing the name can recreate the standard buttons.
+        const auto rename = [buttons] { return buttons->button(QDialogButtonBox::Ok); };
+        const auto cancel = [buttons] { return buttons->button(QDialogButtonBox::Cancel); };
+        QVERIFY(rename());
+        QVERIFY(cancel());
         editor->setText(QStringLiteral("taken.txt"));
-        QVERIFY(rename->isEnabled());
+        QVERIFY(rename()->isEnabled());
 
         // FakeQNAM observes the request synchronously; FakePropfindReply finishes on a queued event.
         // Calling accept() twice before processing events keeps the first destination check outstanding.
@@ -126,9 +127,9 @@ private Q_SLOTS:
         QCOMPARE(destinationChecks.size(), 1);
         const auto destination = Utility::concatUrlPath(account->davUrl(), QStringLiteral("/sync/taken.txt"));
         QCOMPARE(destinationChecks.constFirst().path(), destination.path());
-        const auto renameWasDisabled = !rename->isEnabled();
+        const auto renameWasDisabled = !rename()->isEnabled();
         const auto editorWasDisabled = !editor->isEnabled();
-        const auto cancelWasEnabled = cancel->isEnabled();
+        const auto cancelWasEnabled = cancel()->isEnabled();
         dialog.accept();
         const auto checksWhilePending = destinationChecks.size();
 
@@ -138,11 +139,11 @@ private Q_SLOTS:
         QVERIFY(editorWasDisabled);
         QVERIFY(cancelWasEnabled);
         QCOMPARE(editor->text(), QStringLiteral("taken.txt"));
-        QVERIFY(!rename->isEnabled());
-        QVERIFY(cancel->isEnabled());
+        QVERIFY(!rename()->isEnabled());
+        QVERIFY(cancel()->isEnabled());
 
         editor->setText(QStringLiteral("available.txt"));
-        QVERIFY(rename->isEnabled());
+        QVERIFY(rename()->isEnabled());
         QCOMPARE(destinationChecks.size(), 1);
     }
 };
