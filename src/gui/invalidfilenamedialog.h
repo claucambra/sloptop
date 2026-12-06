@@ -46,6 +46,7 @@ public:
     ~InvalidFilenameDialog() override;
 
     void accept() override;
+    void reject() override;
 
 Q_SIGNALS:
     void acceptedInvalidName(const QString &filePath);
@@ -61,6 +62,7 @@ private:
     QString _newFilename;
     FileLocation _fileLocation = FileLocation::Default;
     bool _renameInProgress = false;
+    bool _rejectRequested = false;
 
     void finishRenameAttempt(bool canRetry);
     void onFilenameLineEditTextChanged(const QString &text);
