@@ -310,9 +310,13 @@ void InvalidFilenameDialog::onRemoteDestinationFileAlreadyExists(const QVariantM
 
 void InvalidFilenameDialog::onRemoteDestinationFileDoesNotExist(QNetworkReply *reply)
 {
-    Q_UNUSED(reply);
-
     if (_rejectRequested) {
+        return;
+    }
+
+    if (!reply || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 404) {
+        _ui->errorLabel->setText(tr("Could not check whether the file exists on the server. Please try again."));
+        finishRenameAttempt(true);
         return;
     }
 
@@ -340,9 +344,13 @@ void InvalidFilenameDialog::onRemoteSourceFileAlreadyExists(const QVariantMap &v
 
 void InvalidFilenameDialog::onRemoteSourceFileDoesNotExist(QNetworkReply *reply)
 {
-    Q_UNUSED(reply);
-
     if (_rejectRequested) {
+        return;
+    }
+
+    if (!reply || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 404) {
+        _ui->errorLabel->setText(tr("Could not check whether the file exists on the server. Please try again."));
+        finishRenameAttempt(true);
         return;
     }
 
