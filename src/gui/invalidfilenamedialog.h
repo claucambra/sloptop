@@ -60,7 +60,9 @@ private:
     QString _originalFileName;
     QString _newFilename;
     FileLocation _fileLocation = FileLocation::Default;
+    bool _renameInProgress = false;
 
+    void finishRenameAttempt(bool canRetry);
     void onFilenameLineEditTextChanged(const QString &text);
     void onMoveJobFinished();
     void onRemoteDestinationFileAlreadyExists(const QVariantMap &values);
