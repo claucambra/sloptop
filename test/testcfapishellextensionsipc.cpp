@@ -24,10 +24,17 @@
 #include "vfs/cfapi/shellext/customstateprovideripc.h"
 #include "vfs/cfapi/shellext/thumbnailprovideripc.h"
 
-#include <QTemporaryDir>
-#include <QtTest>
+#include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QPainter>
+#include <QScopeGuard>
+#include <QTemporaryDir>
+#include <QUrlQuery>
+#include <QtTest>
+
+#include <memory>
+#include <thread>
 
 namespace {
 static constexpr auto roootFolderName = "A";
@@ -176,6 +183,98 @@ private Q_SLOTS:
                 return reply;
             });
     };
+
+    void testThumbnailRequestFileId_data()
+    {
+        QTest::addColumn<QString>("journalId");
+        QTest::addColumn<QString>("expectedId");
+
+        QTest::newRow("composite") << QStringLiteral("00001234oc1234") << QStringLiteral("00001234");
+        QTest::newRow("plain numeric") << QStringLiteral("12345678901234") << QStringLiteral("12345678901234");
+        QTest::newRow("no numeric prefix") << QStringLiteral("oc1234") << QString();
+    }
+
+    void testThumbnailRequestFileId()
+    {
+        QFETCH(QString, journalId);
+        QFETCH(QString, expectedId);
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto relativePath = QStringLiteral("preview.jpg");
+        const auto filePath = directory.filePath(relativePath);
+        {
+            QFile file(filePath);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+
+        QList<QUrl> previewRequests;
+        const QByteArray previewData = QByteArrayLiteral("test preview");
+        auto previewQnam = std::make_unique<FakeQNAM>(FileInfo{});
+        previewQnam->setOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) {
+            if (request.url().path() == ShellExtensionsServer::getFetchThumbnailPath()) {
+                previewRequests.append(request.url());
+            }
+            auto reply = new FakePayloadReply(operation, request, previewData, nullptr);
+            reply->_additionalHeaders = {{QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("image/jpeg")}};
+            return reply;
+        });
+
+        const auto previewAccount = Account::create();
+        previewAccount->setCredentials(new FakeCredentials{previewQnam.get()});
+        previewAccount->setUrl(QUrl(QStringLiteral("https://example.invalid")));
+        const auto previewAccountState = AccountStatePtr(new FakeAccountState(previewAccount));
+
+        FolderDefinition definition;
+        definition.alias = QStringLiteral("synthetic-thumbnail-preview");
+        definition.localPath = directory.path();
+        definition.targetPath = QStringLiteral("/");
+        definition.journalPath = QStringLiteral("sync.db");
+        definition.virtualFilesMode = Vfs::Off;
+        definition.paused = true;
+        Folder folder(definition, previewAccountState.data(), createVfsFromPlugin(Vfs::Off));
+
+        // Expose this folder to the request parser without registering a sync root or starting sync.
+        auto *const folderMan = FolderMan::instance();
+        QVERIFY(!folderMan->_folderMap.contains(folder.alias()));
+        folderMan->_folderMap.insert(folder.alias(), &folder);
+        const auto removeFolder = qScopeGuard([&] {
+            folderMan->_folderMap.remove(folder.alias());
+        });
+
+        SyncJournalFileRecord record;
+        record._path = relativePath.toUtf8();
+        record._type = ItemTypeFile;
+        record._fileId = journalId.toUtf8();
+        QVERIFY(folder.journalDb()->setFileRecord(record));
+
+        const auto requestPath = QFileInfo(filePath).canonicalFilePath();
+        QVERIFY(!requestPath.isEmpty());
+        const QSize requestSize(123, 456);
+        QByteArray response;
+        QEventLoop loop;
+        std::thread requestThread([&] {
+            VfsShellExtensions::ThumbnailProviderIpc thumbnailProviderIpc;
+            response = thumbnailProviderIpc.fetchThumbnailForFile(requestPath, requestSize);
+            QMetaObject::invokeMethod(&loop, &QEventLoop::quit, Qt::QueuedConnection);
+        });
+        loop.exec();
+        requestThread.join();
+
+        if (expectedId.isEmpty()) {
+            QVERIFY(response.isEmpty());
+            QVERIFY(previewRequests.isEmpty());
+            return;
+        }
+
+        QCOMPARE(response, previewData);
+        QCOMPARE(previewRequests.size(), 1);
+        const QUrlQuery query(previewRequests.constFirst());
+        QCOMPARE(query.queryItemValue(QStringLiteral("fileId")), expectedId);
+        QCOMPARE(query.queryItemValue(QStringLiteral("x")), QStringLiteral("123"));
+        QCOMPARE(query.queryItemValue(QStringLiteral("y")), QStringLiteral("456"));
+        QCOMPARE(query.queryItemValue(QStringLiteral("a")), QStringLiteral("true"));
+    }
 
     void testRequestThumbnails()
     {
