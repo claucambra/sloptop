@@ -222,8 +222,7 @@ void DiscoveryPhase::enqueueDirectoryToDelete(const QString &path, ProcessDirect
 
 bool DiscoveryPhase::recursiveCheckForDeletedParents(const QString &itemPath) const
 {
-    const auto &allKeys = _deletedItem.keys();
-    qCDebug(lcDiscovery()) << allKeys.join(", ");
+    qCDebug(lcDiscovery()) << _deletedItem.keys().join(", ");
 
     auto result = false;
     const auto &pathElements = itemPath.split('/');
@@ -234,7 +233,7 @@ bool DiscoveryPhase::recursiveCheckForDeletedParents(const QString &itemPath) co
         }
         currentParentFolder += onePathComponent;
 
-        qCDebug(lcDiscovery()) << "checks" << currentParentFolder << "for" << allKeys.join(", ");
+        qCDebug(lcDiscovery()) << "checks" << currentParentFolder;
         if (_deletedItem.find(currentParentFolder) == _deletedItem.end()) {
             continue;
         }
