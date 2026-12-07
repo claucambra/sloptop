@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "common/filesystembase.h"
 #include "syncfileitem.h"
 #include "vfs/openvfs/vfs_openvfs.h"
 
