@@ -45,8 +45,9 @@ void sortRowsNewestFirst(QList<int> &rows, const ActivityList &activities)
     std::sort(rows.begin(), rows.end(), [&activities](const int left, const int right) {
         const auto &leftDateTime = activities.at(left)._dateTime;
         const auto &rightDateTime = activities.at(right)._dateTime;
-        if (leftDateTime != rightDateTime) {
-            return leftDateTime > rightDateTime;
+        const auto order = compareThreeWay(leftDateTime, rightDateTime);
+        if (order != 0) {
+            return order > 0;
         }
         return left < right;
     });

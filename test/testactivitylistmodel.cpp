@@ -12,6 +12,7 @@
 #include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTest>
+#include <QTimeZone>
 
 using namespace ActivityListModelTestUtils;
 using namespace Qt::StringLiterals;
@@ -527,6 +528,38 @@ private Q_SLOTS:
         QCOMPARE(previewedFiles(), (QStringList{u"t40.txt"_s, u"t40b.txt"_s, u"t35.txt"_s, u"t30.txt"_s, u"t20.txt"_s}));
         addSyncedFile(u"t45.txt"_s, 45);
         QCOMPARE(previewedFiles(), (QStringList{u"t45.txt"_s, u"t40.txt"_s, u"t40b.txt"_s, u"t35.txt"_s, u"t30.txt"_s}));
+    }
+
+    void testPreviewData_mixedTimestampRepresentations_preservesOrdering()
+    {
+        const auto model = testingALM();
+        const auto accountName = accountState->account()->displayName();
+        const auto accountUrl = accountState->account()->url();
+        const auto addSyncedFile = [&](const QString &fileName, const QDateTime &dateTime) {
+            auto syncedFile = exampleSyncFileItemActivity(accountName, accountUrl, model->rowCount() + 1);
+            syncedFile._file = fileName;
+            syncedFile._dateTime = dateTime;
+            model->addSyncFileItemToActivityList(syncedFile);
+        };
+
+        const auto utcTime = QDateTime::fromSecsSinceEpoch(-60, QTimeZone::UTC);
+        const auto offsetTime = utcTime.toTimeZone(QTimeZone::fromSecondsAheadOfUtc(2 * 60 * 60));
+        const auto laterLocalTime = utcTime.addSecs(120).toLocalTime();
+        addSyncedFile(u"invalid-first.txt"_s, QDateTime{});
+        addSyncedFile(u"offset.txt"_s, offsetTime);
+        addSyncedFile(u"utc.txt"_s, utcTime);
+        addSyncedFile(u"local.txt"_s, laterLocalTime);
+        addSyncedFile(u"invalid-last.txt"_s, QDateTime{});
+
+        auto previewedFiles = QStringList{};
+        for (const auto &entry : model->recentActivityPreviewData()) {
+            const auto map = entry.toMap();
+            const auto row = map.value(u"activityIndex"_s).toInt();
+            const auto file = model->index(row).data(OCC::ActivityListModel::ActivityRole).value<OCC::Activity>()._file;
+            QCOMPARE(file, map.value(u"title"_s).toString());
+            previewedFiles.append(file);
+        }
+        QCOMPARE(previewedFiles, (QStringList{u"local.txt"_s, u"offset.txt"_s, u"utc.txt"_s, u"invalid-first.txt"_s, u"invalid-last.txt"_s}));
     }
 
     void testPreviewData_whenReadAfterTimeBoundary_agesRefreshed()
