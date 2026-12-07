@@ -72,6 +72,11 @@ nextcloud_add_test(SyncEngine)
 nextcloud_add_test(SyncVirtualFiles)
 add_dependencies(SyncVirtualFilesTest nextcloudsync_vfs_suffix)
 
+if (LINUX AND TARGET nextcloudsync_vfs_openvfs)
+    nextcloud_add_test(OpenVfsPinState)
+    target_link_libraries(OpenVfsPinStateTest PRIVATE nextcloudsync_vfs_openvfs)
+endif()
+
 nextcloud_add_test(SyncMove)
 nextcloud_add_test(SyncDelete)
 nextcloud_add_test(SyncConflict)

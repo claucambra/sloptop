@@ -616,9 +616,13 @@ bool OpenVFS::setPinState(const QString &folderPath, PinState state)
         // the file is not yet converted
         return false;
     }
-    attribs.pinState = convertPinState(state);
-    if (!setPlaceholderAttributes(attribs)) {
-        return false;
+    const auto pinState = convertPinState(state);
+    // Writing the same pin state can trigger another filesystem notification.
+    if (attribs.pinState != pinState) {
+        attribs.pinState = pinState;
+        if (!setPlaceholderAttributes(attribs)) {
+            return false;
+        }
     }
     return true;
 }
