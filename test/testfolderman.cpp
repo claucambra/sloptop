@@ -8,7 +8,9 @@
  * any purpose.
  */
 
+#include <QBuffer>
 #include <QDesktopServices>
+#include <QJsonDocument>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -22,6 +24,7 @@
 #include <accountmanager.h>
 #include "configfile.h"
 #include "socketapi/socketapi.h"
+#include "socketapi/socketapi_p.h"
 #include "syncenginetestutils.h"
 #include "testhelper.h"
 
@@ -166,6 +169,80 @@ private Q_SLOTS:
         QVERIFY(folder->journalDb()->setFileRecord(record));
         QVERIFY(openLink(localFile));
         QCOMPARE(_openedInternalLinks.size(), 2);
+    }
+
+    void browserFilesActionForDirectEditor()
+    {
+        QTemporaryDir configDir;
+        QVERIFY(configDir.isValid());
+        QVERIFY(ConfigFile::setConfDir(configDir.path()));
+        FolderMan::resetInstance();
+        _fm = FolderMan::instance();
+
+        FileInfo seed;
+        seed.insert(u"file.txt"_s);
+        FakeFolder fakeFolder{seed};
+        const auto cleanupFolders = qScopeGuard([this] {
+            _fm->unloadAndDeleteAllFolders();
+        });
+        const auto account = fakeFolder.account();
+        const auto folder = _fm->addFolder(&fakeFolder.accountState(), folderDefinition(fakeFolder.localPath()));
+        QVERIFY(folder);
+        folder->setSyncPaused(true);
+
+        SyncJournalFileRecord record;
+        record._path = "file.txt"_ba;
+        record._fileId = "42oc123xyz987e"_ba;
+        record._inode = 1;
+        record._modtime = QDateTime::currentSecsSinceEpoch();
+        record._type = ItemTypeFile;
+        record._etag = "etag"_ba;
+        QVERIFY(folder->journalDb()->setFileRecord(record));
+
+        QBuffer messages;
+        QVERIFY(messages.open(QIODevice::ReadWrite));
+        SocketListener listener{&messages};
+        auto *listenerPtr = &listener;
+        const auto localFile = fakeFolder.localPath() + u"file.txt"_s;
+        const auto fetchMenu = [&] {
+            messages.buffer().clear();
+            return messages.seek(0)
+                && QMetaObject::invokeMethod(_fm->socketApi(),
+                    "command_GET_MENU_ITEMS",
+                    Qt::DirectConnection,
+                    QGenericArgument("QString", &localFile),
+                    QGenericArgument("OCC::SocketListener*", &listenerPtr));
+        };
+        const auto menuRows = [&] {
+            return QString::fromUtf8(messages.data()).split(u'\n');
+        };
+
+#ifdef Q_OS_WIN
+        const auto openInBrowser = u"Open in browser"_s;
+#else
+        const auto openInBrowser = u"Open in Browser"_s;
+#endif
+        const auto edit = u"MENU_ITEM:EDIT::"_s + openInBrowser;
+        const auto privateLink = u"MENU_ITEM:OPEN_PRIVATE_LINK::"_s;
+        const auto showInFiles = privateLink + u"Show in Nextcloud Files"_s;
+
+        account->setCapabilities({});
+        QVERIFY(fetchMenu());
+        QCOMPARE(menuRows().filter(privateLink), QStringList{privateLink + openInBrowser});
+        QVERIFY(!menuRows().contains(edit));
+
+        const auto editors = QJsonDocument::fromJson(R"({"ocs":{"data":{"editors":{"example":{"id":"example","name":"Example","mimetypes":["text/plain"]}}}}})");
+        QVERIFY(!editors.isNull());
+        QVERIFY(QMetaObject::invokeMethod(account.data(), "slotDirectEditingRecieved", Qt::DirectConnection, Q_ARG(QJsonDocument, editors)));
+        QVERIFY(fetchMenu());
+        QVERIFY(menuRows().contains(edit));
+        QCOMPARE(menuRows().filter(privateLink), QStringList{showInFiles});
+
+        record._fileId.clear();
+        QVERIFY(folder->journalDb()->setFileRecord(record));
+        QVERIFY(fetchMenu());
+        QVERIFY(menuRows().contains(edit));
+        QVERIFY(menuRows().filter(u"MENU_ITEM:OPEN_PRIVATE_LINK:"_s).isEmpty());
     }
 
     void testDeleteEncryptedFiles()
