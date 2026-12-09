@@ -873,7 +873,17 @@ void populateTrayMenu(QMenu *menu, Systray *systray)
                         && !roles.contains(UserModel::IsConnectedRole)) {
                         return;
                     }
+                    // Qt fits the submenu when opened, but a visible menu resizes in place when items change.
+                    const auto screen = accountMenu->windowHandle() && !isWaylandPlatform() ? accountMenu->screen() : nullptr;
+                    const auto availableGeometry = screen ? screen->availableGeometry() : QRect{};
+                    const auto previousHeight = accountMenu->height();
                     populateAccountMenu(accountMenu, userId, false);
+                    const auto geometry = accountMenu->frameGeometry();
+                    if (availableGeometry.isValid() && accountMenu->isVisible() && accountMenu->height() > previousHeight
+                        && geometry.bottom() > availableGeometry.bottom()) {
+                        const auto top = std::max(availableGeometry.top(), availableGeometry.bottom() - geometry.height() + 1);
+                        accountMenu->move(geometry.left(), top);
+                    }
                 });
         }
         menu->addSeparator();
