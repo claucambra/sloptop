@@ -96,6 +96,7 @@ public extension Item {
                 enumeratedItemIdentifier: itemIdentifier,
                 expectedDirectoryOcId: directory.operation.ocId,
                 taskHandler: { operation.cancellation.register(task: $0) },
+                isCancelled: { progress.isCancelled || Task.isCancelled },
                 log: logger.log
             )
             try checkFetchCancellation()
