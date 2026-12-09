@@ -1,0 +1,131 @@
+# Disposable, diagnostic-only. Never merge this workflow or open an integration PR for it.
+name: Sloptop SyncMoveTest paired probe
+on:
+  push:
+    branches: [swarm/probe-syncmove-79]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    if: ${{ github.repository == 'claucambra/sloptop' && github.ref == 'refs/heads/swarm/probe-syncmove-79' && github.event.before == '4cf8684b1609891dba4a6238bd6cc9449789168f' }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: control
+            checkout: 2df0fe237ce51c626c2fa95c6561edfafed5b5e2
+            run_id: '48412843784'
+            artifact_id: '16346461855'
+            digest: 3c16f2e6199284681da7d4a30d32baa1c4ddbf28cf4a7c9e88c1b998ea031676
+          - label: candidate
+            checkout: 68b81f6485ea5ee3695cb61b47da4df69d0eb615
+            run_id: '48398809714'
+            artifact_id: '16336389071'
+            digest: 5a9972de7972eb4863ac3a9a59e5ec913c775feb94b59003ec54cd3c93603e9b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.checkout }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          repository: claucambra/sloptop
+          run-id: ${{ matrix.run_id }}
+          artifact-ids: ${{ matrix.artifact_id }}
+          digest-mismatch: error
+      - name: Verify pinned checkout and restore same-workspace Craft build
+        shell: bash
+        env:
+          EXPECTED_CHECKOUT: ${{ matrix.checkout }}
+          EXPECTED_ARCHIVE_DIGEST: ${{ matrix.digest }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CHECKOUT"
+          printf 'Artifact checkout: %s\n' "$EXPECTED_CHECKOUT"
+          printf '%s  craft-build-True.tar.gz\n' "$EXPECTED_ARCHIVE_DIGEST" | shasum -a 256 --check -
+          test "$PWD" = "$GITHUB_WORKSPACE"
+          gzip -dc craft-build-True.tar.gz | tar -xPf -
+          rm craft-build-True.tar.gz
+      - name: Run only SyncMoveTest and print bounded diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/syncmove-probe"
+          mkdir -p "$out"
+          cd "$GITHUB_WORKSPACE/macos-clang-arm64/build/nextcloud-client/work/build"
+          ctest --version
+          xcodebuild -version
+          ctest -N -R '^SyncMoveTest$' > "$out/test-list.txt"
+          grep -Eq '^Total Tests: 1$' "$out/test-list.txt"
+          # Same CTest launcher and test executable as source build; no full rerun.
+          ctest --help > "$out/ctest-help.txt"
+          set --
+          if grep -q -- '--no-tests' "$out/ctest-help.txt"; then
+            set -- "$@" --no-tests=error
+          fi
+          if grep -q -- '--test-output-truncation' "$out/ctest-help.txt"; then
+            set -- "$@" --test-output-truncation middle
+          fi
+          status=0
+          ctest -R '^SyncMoveTest$' --parallel 1 "$@" \
+            --output-on-failure --output-junit "$out/testResult.xml" > "$out/console.log" 2>&1 || status=$?
+          printf 'SyncMoveTest exit: %s\n' "$status"
+          if [ "$status" -ne 0 ]; then
+            python3 - Testing/Temporary/LastTest.log "$out/console.log" <<'PY' || true
+          from collections import deque
+          from pathlib import Path
+          import re
+          import sys
+
+          signature = re.compile(r"FAIL!|QFATAL|Totals:|\bLoc:|\bfailure location\b|\bexception\b|\*\*\*Failed", re.I)
+          paths = [Path(x) for x in sys.argv[1:]]
+          source = next((p for p in paths if p.is_file()), None)
+          if source is not None:
+              hits, tail = deque(maxlen=24), deque(maxlen=35)
+              def sanitize(line):
+                  line = "".join(" " if ord(ch) < 32 or 127 <= ord(ch) < 160 or ch in "\u2028\u2029" else ch for ch in line)
+                  return line.replace("::", ": :").replace("##[", "# #[")[:256]
+              with source.open(encoding="utf-8", errors="replace") as lines:
+                  for i, line in enumerate(lines):
+                      record = (i, sanitize(line))
+                      if signature.search(line):
+                          hits.append(record)
+                      tail.append(record)
+              for _, line in sorted(set(hits) | set(tail)):
+                  print("SyncMoveTest: " + line)
+          PY
+          fi
+          if [ "$status" -eq 0 ]; then
+            python3 - "$out/testResult.xml" <<'PY'
+          from pathlib import Path
+          import sys
+          import xml.etree.ElementTree as ET
+
+          path = Path(sys.argv[1])
+          if not path.is_file() or path.stat().st_size > 1048576:
+              raise SystemExit("SyncMoveTest: missing or oversized JUnit result")
+          data = path.read_bytes()
+          if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+              raise SystemExit("SyncMoveTest: unsupported JUnit declaration")
+          tests = list(ET.fromstring(data).iter("testcase"))
+          if (len(tests) != 1 or tests[0].get("name") != "SyncMoveTest"
+                  or tests[0].get("status") != "run"
+                  or any(tests[0].find(x) is not None for x in ("skipped", "failure", "error"))):
+              raise SystemExit("SyncMoveTest: expected one executed, passing test")
+          print("SyncMoveTest: one executed test passed (JUnit verified).")
+          PY
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        with:
+          name: syncmove-probe-${{ matrix.label }}
+          path: ${{ runner.temp }}/syncmove-probe/testResult.xml
+          if-no-files-found: warn
+          retention-days: 3
