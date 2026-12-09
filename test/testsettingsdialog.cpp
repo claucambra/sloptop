@@ -129,6 +129,8 @@ private Q_SLOTS:
 #ifdef Q_OS_WIN
         QTest::newRow("light") << QColor(Qt::white) << QColor(Qt::black) << QColor("#f7f7f7") << QColor("#f7f7f7");
         QTest::newRow("dark") << QColor("#202020") << QColor(Qt::white) << QColor("#404040") << QColor("#404040");
+        QTest::newRow("unreadable-alternate-base") << QColor(Qt::black) << QColor(Qt::white) << QColor("#f7f7f7") << QColor(Qt::black);
+        QTest::newRow("neither-role-readable") << QColor(Qt::white) << QColor(Qt::white) << QColor("#f7f7f7") << QColor("#f7f7f7");
 #else
         QTest::newRow("white") << QColor(Qt::white) << QColor(Qt::black) << QColor(Qt::white) << QColor("#f7f7f7");
         QTest::newRow("almost-white") << QColor(Qt::white) << QColor(Qt::black) << QColor("#fdfdfd") << QColor("#f7f7f7");
@@ -174,15 +176,17 @@ private Q_SLOTS:
         for (const auto dark : {false, true, false}) {
             const auto background = QColor(dark ? "#202020" : "#ffffff");
 #ifdef Q_OS_WIN
-            const auto expected = background;
+            const auto alternateBase = QColor("#f7f7f7");
+            const auto expected = dark ? background : alternateBase;
 #else
+            const auto alternateBase = background;
             const auto expected = QColor(dark ? "#2d2d2d" : "#f7f7f7");
 #endif
             auto palette = _originalPalette;
             palette.setColor(QPalette::Window, background);
             palette.setColor(QPalette::WindowText, dark ? Qt::white : Qt::black);
             palette.setColor(QPalette::Light, background);
-            palette.setColor(QPalette::AlternateBase, background);
+            palette.setColor(QPalette::AlternateBase, alternateBase);
             QApplication::setPalette(palette);
 
             QTRY_COMPARE(dialog.palette().color(QPalette::Window), background);

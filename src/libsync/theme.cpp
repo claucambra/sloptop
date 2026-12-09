@@ -91,6 +91,11 @@ double contrastRatio(double first, double second)
     return (qMax(first, second) + 0.05) / (qMin(first, second) + 0.05);
 }
 
+bool hasReadableSettingsPanelText(const QColor &background, double foregroundLuminance)
+{
+    return contrastRatio(relativeLuminance(background), foregroundLuminance) >= minimumSettingsPanelTextContrast;
+}
+
 QColor destructiveActionColor(const bool darkMode, const QRgb darkColor, const QRgb lightColor)
 {
     return QColor(darkMode ? darkColor : lightColor);
@@ -1009,6 +1014,13 @@ bool Theme::isDarkColor(const QColor &color)
     return getColorDarkness(color) > 0.5;
 }
 
+bool Theme::settingsPanelNeedsWindowFallback(const QPalette &palette)
+{
+    const auto foregroundLuminance = relativeLuminance(palette.color(QPalette::WindowText));
+    return hasReadableSettingsPanelText(palette.color(QPalette::Window), foregroundLuminance)
+        && !hasReadableSettingsPanelText(palette.color(settingsPanelBackgroundRole), foregroundLuminance);
+}
+
 QColor Theme::settingsPanelColor(const QPalette &palette)
 {
     const auto windowColor = palette.color(QPalette::Window);
@@ -1016,7 +1028,7 @@ QColor Theme::settingsPanelColor(const QPalette &palette)
     const auto foreground = palette.color(QPalette::WindowText);
     const auto foregroundLuminance = relativeLuminance(foreground);
     const auto hasReadableText = [foregroundLuminance](const QColor &background) {
-        return contrastRatio(relativeLuminance(background), foregroundLuminance) >= minimumSettingsPanelTextContrast;
+        return hasReadableSettingsPanelText(background, foregroundLuminance);
     };
     const auto windowHasReadableText = hasReadableText(windowColor);
     const auto panelIsDistinct = qAbs(qGray(panelColor.rgb()) - qGray(windowColor.rgb())) >= minimumSettingsPanelBrightnessDifference;

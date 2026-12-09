@@ -553,7 +553,7 @@ void SettingsDialog::customizeStyle()
 
 #ifdef Q_OS_WIN
     const auto windowColor = QStringLiteral("palette(window)");
-    const auto panelColor = QStringLiteral("palette(alternate-base)");
+    const auto panelColor = Theme::settingsPanelNeedsWindowFallback(QGuiApplication::palette()) ? windowColor : QStringLiteral("palette(alternate-base)");
 #else
     const auto applicationPalette = QGuiApplication::palette();
     const auto windowColor = applicationPalette.color(QPalette::Window).name();
