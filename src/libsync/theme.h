@@ -533,6 +533,9 @@ public:
      */
     [[nodiscard]] static QColor settingsPanelColor(const QPalette &palette);
 
+    /** Returns whether to use the window background to avoid unreadable panel text. */
+    [[nodiscard]] static bool settingsPanelNeedsWindowFallback(const QPalette &palette);
+
     /**
      * @brief Return the colour to be used for HTML links (e.g. used in QLabel), based on the current app palette or given colour (Dark-/Light-Mode switching).
      *
