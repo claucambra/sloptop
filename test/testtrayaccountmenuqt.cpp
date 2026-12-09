@@ -5,6 +5,8 @@
 
 #include "account.h"
 #include "accountmanager.h"
+#include "activity/activitydata.h"
+#include "activity/activitylistmodel.h"
 #include "configfile.h"
 #include "foldermantestutils.h"
 #include "syncenginetestutils.h"
@@ -13,6 +15,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFont>
 #include <QIcon>
@@ -252,6 +255,67 @@ private Q_SLOTS:
         QTRY_VERIFY(!submenu->isVisible());
         QTest::keyClick(&menu, Qt::Key_Escape);
         QTRY_VERIFY(!menu.isVisible());
+    }
+
+    void visibleSubmenuStaysOnScreenWhenActivityArrives()
+    {
+        QVERIFY(setConnectionStatus(ConnectionValidator::Connected));
+        const auto userModel = UserModel::instance();
+        const auto user = userModel->user(0);
+        QVERIFY(user);
+        const auto model = user->getActivityModel();
+        QVERIFY(model);
+        const auto accountIndex = userModel->index(0);
+        QVERIFY(userModel->data(accountIndex, UserModel::RecentActivitiesRole).toList().isEmpty());
+
+        auto menu = QMenu{};
+        setupQtTrayContextMenu(&menu, Systray::instance());
+        const auto screen = QApplication::primaryScreen();
+        QVERIFY(screen);
+        const auto available = screen->availableGeometry();
+        menu.popup(available.topLeft() + QPoint{20, 20});
+        QTRY_VERIFY(menu.isVisible());
+        const auto submenu = accountMenu(menu);
+        QVERIFY(submenu);
+        // Give the child menu a position with room to grow only upwards.
+        submenu->popup(QPoint{available.center().x(), available.bottom() - 2});
+        QTRY_VERIFY(submenu->isVisible());
+        QCOMPARE(submenu->screen(), screen);
+        const auto initialGeometry = submenu->geometry();
+        QVERIFY(initialGeometry.bottom() <= available.bottom());
+        const auto hidden = QSignalSpy(submenu, &QMenu::aboutToHide);
+
+        ActivityList activities;
+        const auto cleanupActivities = qScopeGuard([&] {
+            submenu->hide();
+            menu.hide();
+            model->removeActivitiesFromActivityList(activities);
+        });
+        const auto now = QDateTime::currentDateTimeUtc();
+        constexpr auto activityCount = 4;
+        for (auto index = 0; index < activityCount; ++index) {
+            auto activity = Activity{};
+            activity._type = Activity::SyncFileItemType;
+            activity._id = index + 1;
+            activity._file = u"fixture%1.txt"_s.arg(index);
+            activity._message = u"Synced fixture %1"_s.arg(index);
+            activity._dateTime = now.addSecs(index);
+            activity._accName = _accountState->account()->displayName();
+            activity._syncFileItemStatus = SyncFileItem::Success;
+            activities.append(activity);
+            model->addSyncFileItemToActivityList(activity);
+        }
+        QTRY_COMPARE(userModel->data(accountIndex, UserModel::RecentActivitiesRole).toList().size(), activities.size());
+        QTRY_VERIFY(submenu->height() > initialGeometry.height());
+        // Guard against passing without actually exercising a bottom overflow.
+        const auto unclampedGeometry = QRect{initialGeometry.topLeft(), submenu->size()};
+        QVERIFY(unclampedGeometry.bottom() > available.bottom());
+        QTRY_VERIFY(submenu->geometry().bottom() <= available.bottom());
+        QVERIFY(submenu->geometry().top() >= available.top());
+        QVERIFY(submenu->isVisible());
+        QCOMPARE(hidden.count(), 0);
+        QCOMPARE(submenu->geometry().x(), initialGeometry.x());
+        QCOMPARE(submenu->screen(), screen);
     }
 
     void connectionChangesRefreshOnlyVisibleSubmenus()
