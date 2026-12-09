@@ -787,6 +787,10 @@ QVariant Theme::customMedia(CustomMediaType type)
 
 QIcon Theme::syncStateIcon(SyncResult::Status status, bool sysTray) const
 {
+    if (sysTray && status == SyncResult::SyncPrepare) {
+        status = SyncResult::SyncRunning;
+    }
+
     // FIXME: Mind the size!
     QString statusIcon;
 

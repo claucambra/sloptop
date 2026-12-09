@@ -112,7 +112,9 @@ private Q_SLOTS:
         QImage systemImage(iconSize, QImage::Format_ARGB32_Premultiplied);
         systemImage.fill(Qt::magenta);
         QVERIFY(systemImage.save(themeDirectory + u"/16x16/status/state-sync.png"_s));
-        QVERIFY(systemImage.save(themeDirectory + u"/16x16/status/state-ok.png"_s));
+        auto successImage = systemImage;
+        successImage.fill(Qt::cyan);
+        QVERIFY(successImage.save(themeDirectory + u"/16x16/status/state-ok.png"_s));
 
         const auto oldName = QIcon::themeName();
         const auto oldPaths = QIcon::themeSearchPaths();
@@ -169,7 +171,14 @@ private Q_SLOTS:
         QCOMPARE(imageFor(trayIcon), bundledImage);
         QCOMPARE(windowIcon.name(), syncName);
         QCOMPARE(imageFor(windowIcon), systemImage);
-        QCOMPARE(imageFor(theme.themeIcon(okName, true)), systemImage);
+        QCOMPARE(imageFor(theme.themeIcon(okName, true)), successImage);
+
+        using OCC::SyncResult;
+        QCOMPARE(imageFor(theme.syncStateIcon(SyncResult::SyncRunning, true)), bundledImage);
+        QCOMPARE(imageFor(theme.syncStateIcon(SyncResult::Success, true)), successImage);
+        QVERIFY(bundledImage != successImage);
+        QCOMPARE(imageFor(theme.syncStateIcon(SyncResult::SyncPrepare, true)), bundledImage);
+        QCOMPARE(imageFor(theme.syncStateIcon(SyncResult::SyncPrepare, false)), successImage);
 
         theme.setSystrayUseMonoIcons(true);
         QCOMPARE(theme.themeIcon(syncName, true).name(), syncName);
