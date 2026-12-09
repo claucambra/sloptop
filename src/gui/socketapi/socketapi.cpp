@@ -1535,6 +1535,9 @@ void SocketApi::command_GET_MENU_ITEMS(const QString &argument, OCC::SocketListe
         if (editor) {
             //listener->sendMessage(QLatin1String("MENU_ITEM:EDIT") + flagString + tr("Edit via ") + editor->name());
             listener->sendMessage(QLatin1String("MENU_ITEM:EDIT") + flagString + contextMenuOpenInBrowserText());
+            if (isOnTheServer && !isE2eEncryptedPath && !syncFolder->accountState()->account()->internalLinkUrl(record.numericFileId()).isEmpty()) {
+                listener->sendMessage(QLatin1String("MENU_ITEM:OPEN_PRIVATE_LINK") + flagString + tr("Show in Nextcloud Files"));
+            }
         } else {
             listener->sendMessage(QLatin1String("MENU_ITEM:OPEN_PRIVATE_LINK") + flagString + contextMenuOpenInBrowserText());
         }
