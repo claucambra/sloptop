@@ -141,8 +141,21 @@ jobs:
           & ctest @testOptions --parallel 4 -R $parallelTests
           $parallelExitCode = $LASTEXITCODE
 
+          $serialStartedAt = [DateTime]::UtcNow
           & ctest @testOptions --parallel 1 -E $parallelTests
           $serialExitCode = $LASTEXITCODE
+
+          if ($serialExitCode -eq 0) {
+              try {
+                  $testLog = Get-Item -LiteralPath (Join-Path $buildFolder 'Testing/Temporary/LastTest.log') -ErrorAction Stop
+                  if ($testLog.LastWriteTimeUtc -ge $serialStartedAt -and
+                      (Select-String -LiteralPath $testLog.FullName -SimpleMatch 'Finished testing of TestShareModel' -Quiet -ErrorAction Stop)) {
+                      Write-Host 'ShareModelTest: QtTest output captured by CTest.'
+                  }
+              } catch {
+                  # Do not let optional diagnostics affect the test result.
+              }
+          }
 
           if ($parallelExitCode -ne 0) {
               exit $parallelExitCode
