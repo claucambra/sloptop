@@ -10,6 +10,7 @@
 
 #include <QBuffer>
 #include <QDesktopServices>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -203,15 +204,16 @@ private Q_SLOTS:
         QVERIFY(messages.open(QIODevice::ReadWrite));
         SocketListener listener{&messages};
         auto *listenerPtr = &listener;
-        const auto localFile = fakeFolder.localPath() + u"file.txt"_s;
+        const QString localFile = fakeFolder.localPath() + u"file.txt"_s;
+        QVERIFY(QFileInfo(localFile).isFile());
         const auto fetchMenu = [&] {
             messages.buffer().clear();
             return messages.seek(0)
                 && QMetaObject::invokeMethod(_fm->socketApi(),
                     "command_GET_MENU_ITEMS",
                     Qt::DirectConnection,
-                    QGenericArgument("QString", &localFile),
-                    QGenericArgument("OCC::SocketListener*", &listenerPtr));
+                    Q_ARG(QString, localFile),
+                    Q_ARG(OCC::SocketListener*, listenerPtr));
         };
         const auto menuRows = [&] {
             return QString::fromUtf8(messages.data()).split(u'\n');
@@ -222,9 +224,9 @@ private Q_SLOTS:
 #else
         const auto openInBrowser = u"Open in Browser"_s;
 #endif
-        const auto edit = u"MENU_ITEM:EDIT::"_s + openInBrowser;
+        const QString edit = u"MENU_ITEM:EDIT::"_s + openInBrowser;
         const auto privateLink = u"MENU_ITEM:OPEN_PRIVATE_LINK::"_s;
-        const auto showInFiles = privateLink + u"Show in Nextcloud Files"_s;
+        const QString showInFiles = privateLink + u"Show in Nextcloud Files"_s;
 
         account->setCapabilities({});
         QVERIFY(fetchMenu());
