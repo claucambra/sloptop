@@ -254,6 +254,10 @@ set_tests_properties(SearchQmlTest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offsc
 nextcloud_add_test(TalkReply)
 nextcloud_add_test(LockFile)
 nextcloud_add_test(ShareModel)
+if(WIN32)
+    # Keep QtTest assertions in CTest's output instead of the Windows debugger log.
+    set_property(TEST ShareModelTest APPEND PROPERTY ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
+endif()
 nextcloud_add_test(ShareeModel)
 nextcloud_add_test(SortedShareModel)
 nextcloud_add_test(SecureFileDrop)
