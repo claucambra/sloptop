@@ -96,7 +96,7 @@ import OSLog
     /// Since it's not desirable to cancel a long recursive enumeration half-way through, we do the
     /// fast enumeration by default. We prompt the user on the client side to run a proper, full
     /// enumeration if they want for safety.
-    lazy var config = FileProviderDomainDefaults(identifier: domain.identifier, log: log)
+    var config: FileProviderDomainDefaults
 
     /// NextcloudKit's logger is configured once per process. Its configuration is not thread-safe, and a process hosts one extension per domain, so instances created concurrently, as the tests do, must not configure it again. The static initialiser runs once, before the first instance logs through it.
     private static let nextcloudKitLoggingConfiguration: Void = {
@@ -115,13 +115,18 @@ import OSLog
         self.init(domain: domain, ncKit: .shared)
     }
 
-    init(domain: NSFileProviderDomain, ncKit: NextcloudKit) {
+    init(
+        domain: NSFileProviderDomain,
+        ncKit: NextcloudKit,
+        globalDefaults: UserDefaults = .standard
+    ) {
         self.domain = domain
         manager = NSFileProviderManager(for: domain)
 
         // Set up logging.
         log = FileProviderLog(fileProviderDomainIdentifier: domain.identifier)
         logger = FileProviderLogger(category: "FileProviderExtension", log: log)
+        config = FileProviderDomainDefaults(identifier: domain.identifier, log: log, globalDefaults: globalDefaults)
         logger.debug("Initializing with domain identifier.", [.domain: domain.identifier.rawValue])
 
         // Set up NextcloudKit.
