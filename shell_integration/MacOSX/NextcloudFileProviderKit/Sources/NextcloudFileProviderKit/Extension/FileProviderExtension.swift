@@ -70,8 +70,8 @@ import OSLog
     var syncActions = Set<UUID>()
     var errorActions = Set<UUID>()
     var actionsLock = NSLock()
-    // The per-batch action IDs are cleared after reporting; retain the outcome for reconnects.
-    // Protected by actionsLock.
+    /// The per-batch action IDs are cleared after reporting; retain the outcome for reconnects.
+    /// Protected by actionsLock.
     private var lastCompletedSyncBatchFailed = false
 
     // Serialization state for `setupDomainAccount(…)`. See the method for details.
