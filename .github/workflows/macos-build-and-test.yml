@@ -106,7 +106,8 @@ jobs:
         id: ctest
         run: |
           cd ${{ github.workspace }}/${{ inputs.CRAFT_TARGET }}/build/nextcloud-client/work/build
-          ctest --output-on-failure --output-junit testResult.xml --parallel 4
+          # Keep both ends of capped output so failure assertions near the end survive.
+          ctest --output-on-failure --output-junit testResult.xml --parallel 4 --test-output-truncation middle
 
       - name: Upload failed macOS test results
         if: ${{ !cancelled() && steps.ctest.outcome == 'failure' }}
