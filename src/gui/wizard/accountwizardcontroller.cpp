@@ -405,9 +405,49 @@ bool AccountWizardController::isUsingFileProvider() const
 
 bool AccountWizardController::canUseClassicSync() const
 {
+    return !virtualFilesEnforced() || !canUseVirtualFiles();
+}
+
+bool AccountWizardController::virtualFilesEnforced() const
+{
     const auto managedVfs = accountManagedVirtualFilesMode();
-    const auto vfsEnforced = Theme::instance()->enforceVirtualFilesSyncFolder() || (managedVfs.isEnforced && managedVfs.enabled);
-    return !vfsEnforced || !canUseVirtualFiles();
+    return Theme::instance()->enforceVirtualFilesSyncFolder() || (managedVfs.isEnforced && managedVfs.enabled);
+}
+
+void AccountWizardController::finishAutomatically(AutomaticFinish reason)
+{
+    _automaticFinish = reason;
+    QTimer::singleShot(0, this, [this] {
+        if (_automaticFinish != AutomaticFinish::Inactive) {
+            finish();
+        }
+    });
+}
+
+void AccountWizardController::cancelAutomaticFinish()
+{
+    _automaticFinish = AutomaticFinish::Inactive;
+    discardCapabilitiesJob();
+}
+
+void AccountWizardController::discardCapabilitiesJob()
+{
+    if (!_capabilitiesJob) {
+        return;
+    }
+
+    _capabilitiesJob->disconnect(this);
+    _capabilitiesJob->deleteLater();
+    _capabilitiesJob.clear();
+}
+
+void AccountWizardController::showSyncOptionsAfterAutomaticFinishFailed()
+{
+    const auto reason = _automaticFinish;
+    _automaticFinish = AutomaticFinish::Inactive;
+    if (reason == AutomaticFinish::EnforcedVirtualFiles) {
+        setCurrentStep(SyncOptionsStep);
+    }
 }
 
 bool AccountWizardController::needsSyncOptions() const
@@ -1189,14 +1229,16 @@ void AccountWizardController::completeAuthentication()
 
     // Load capabilities before choosing, so a server enforced mode is honored; fall back on failure.
     _syncModeChosen = false;
+    discardCapabilitiesJob();
     auto *capabilitiesJob = new JsonApiJob(_account, QStringLiteral("ocs/v1.php/cloud/capabilities"), this);
+    _capabilitiesJob = capabilitiesJob;
     capabilitiesJob->setTimeout(10 * 1000);
-    const auto choose = [this, capabilitiesJob] {
+    const auto choose = [this] {
         if (_syncModeChosen) {
             return;
         }
         _syncModeChosen = true;
-        capabilitiesJob->deleteLater();
+        discardCapabilitiesJob();
         chooseSyncModeAfterCapabilities();
     };
     connect(capabilitiesJob, &JsonApiJob::jsonReceived, this, [this, choose](const QJsonDocument &json, int statusCode) {
@@ -1227,11 +1269,22 @@ void AccountWizardController::chooseSyncModeAfterCapabilities()
 #endif
 
     if (needsSyncOptions()) {
-        ConfigFile cfg;
-        const auto localDirLocked = cfg.isEnforced(QLatin1String(ConfigFile::overrideLocalDirC)) || cfg.hasUserOverrideLocalDir();
-        if (Theme::instance()->forceOverrideServerUrl() && localDirLocked && !applicableOverrideLocalDir().isEmpty()) {
-            QTimer::singleShot(0, this, &AccountWizardController::finish);
-            return;
+        const auto enforcedVirtualFiles = virtualFilesEnforced() && canUseVirtualFiles();
+        if (enforcedVirtualFiles) {
+            setSyncMode(VirtualFiles);
+            // setSyncMode only validates when the mode changes, and the folder may have changed since.
+            validateLocalSyncFolder();
+            if (canFinish()) {
+                finishAutomatically(AutomaticFinish::EnforcedVirtualFiles);
+                return;
+            }
+        } else {
+            ConfigFile cfg;
+            const auto localDirLocked = cfg.isEnforced(QLatin1String(ConfigFile::overrideLocalDirC)) || cfg.hasUserOverrideLocalDir();
+            if (Theme::instance()->forceOverrideServerUrl() && localDirLocked && !applicableOverrideLocalDir().isEmpty()) {
+                finishAutomatically(AutomaticFinish::LockedSetup);
+                return;
+            }
         }
 
         setCurrentStep(SyncOptionsStep);
@@ -1306,11 +1359,13 @@ void AccountWizardController::fetchRootFolderSize()
 
 void AccountWizardController::cancel()
 {
+    cancelAutomaticFinish();
     Q_EMIT finished(QDialog::Rejected);
 }
 
 void AccountWizardController::goBack()
 {
+    cancelAutomaticFinish();
     setErrorText({});
     if (_currentStep == BrowserAuthStep || _currentStep == BasicAuthStep || _currentStep == SyncOptionsStep) {
         discardFlow2Auth();
@@ -1335,6 +1390,7 @@ void AccountWizardController::finish()
     if (localSyncFolderRequired()) {
         validateLocalSyncFolder();
         if (!_localSyncFolderValid || !ensureLocalSyncFolder()) {
+            showSyncOptionsAfterAutomaticFinishFailed();
             return;
         }
     }
@@ -1630,6 +1686,7 @@ void AccountWizardController::slotRemoteFolderExists(QNetworkReply *reply)
         if (_remoteFolder.isEmpty()) {
             setBusy(false);
             setErrorText(tr("No remote folder specified!"));
+            showSyncOptionsAfterAutomaticFinishFailed();
             return;
         }
 
@@ -1639,6 +1696,7 @@ void AccountWizardController::slotRemoteFolderExists(QNetworkReply *reply)
 
     setBusy(false);
     setErrorText(tr("Error: %1").arg(job ? job->errorString() : QString{}));
+    showSyncOptionsAfterAutomaticFinishFailed();
 }
 
 void AccountWizardController::createRemoteFolder()
@@ -1669,6 +1727,7 @@ void AccountWizardController::slotCreateRemoteFolderFinished(QNetworkReply *repl
         setErrorText(tr("Remote folder %1 creation failed with error <tt>%2</tt>.")
             .arg(Utility::escape(_remoteFolder), QString::number(static_cast<int>(networkError))));
     }
+    showSyncOptionsAfterAutomaticFinishFailed();
 }
 
 void AccountWizardController::completeRemoteFolderCheck()
@@ -1677,10 +1736,12 @@ void AccountWizardController::completeRemoteFolderCheck()
     if (localSyncFolderRequired() && !createSyncFolder(accountState)) {
         AccountManager::instance()->removeAccountState(accountState);
         setBusy(false);
+        showSyncOptionsAfterAutomaticFinishFailed();
         return;
     }
 
     _account = AccountManager::createAccount();
+    _automaticFinish = AutomaticFinish::Inactive;
     setBusy(false);
     clearOneShotOverrides();
     setCurrentStep(CompletedStep);
