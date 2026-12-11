@@ -842,15 +842,19 @@ final class ItemPropertyTests: NextcloudFileProviderKitTestCase {
     }
 
     func testItemLockFileUntrashable() {
-        let metadata = SendableItemMetadata(
+        var metadata = SendableItemMetadata(
             ocId: "test-id", fileName: ".~lock.test.doc#", account: Self.account
         )
+        metadata.permissions = "D"
         let item = Item(
             metadata: metadata,
             parentItemIdentifier: .rootContainer,
             account: Self.account,
             remoteInterface: MockRemoteInterface(account: Self.account),
-            dbManager: Self.dbManager
+            dbManager: Self.dbManager,
+            displayFileActions: false,
+            remoteSupportsTrash: true,
+            log: FileProviderLogMock()
         )
         XCTAssertFalse(item.capabilities.contains(.allowsTrashing))
     }
@@ -859,8 +863,9 @@ final class ItemPropertyTests: NextcloudFileProviderKitTestCase {
         let remoteInterface = MockRemoteInterface(account: Self.account)
         XCTAssert(remoteInterface.capabilities.contains(##""undelete": true,"##))
         let remoteSupportsTrash = await remoteInterface.supportsTrash(account: Self.account)
-        let metadata =
+        var metadata =
             SendableItemMetadata(ocId: "test-id", fileName: "test", account: Self.account)
+        metadata.permissions = "D"
         let item = Item(
             metadata: metadata,
             parentItemIdentifier: .rootContainer,
@@ -879,8 +884,9 @@ final class ItemPropertyTests: NextcloudFileProviderKitTestCase {
         XCTAssert(remoteInterface.capabilities.contains(##""undelete": true,"##))
         remoteInterface.capabilities =
             remoteInterface.capabilities.replacingOccurrences(of: ##""undelete": true,"##, with: "")
-        let metadata =
+        var metadata =
             SendableItemMetadata(ocId: "test-id", fileName: "test", account: Self.account)
+        metadata.permissions = "D"
         Self.dbManager.addItemMetadata(metadata)
         let item = await Item.storedItem(
             identifier: .init(metadata.ocId),
@@ -889,14 +895,16 @@ final class ItemPropertyTests: NextcloudFileProviderKitTestCase {
             dbManager: Self.dbManager,
             log: FileProviderLogMock()
         )
+        XCTAssertEqual(item?.capabilities.contains(.allowsDeleting), true)
         XCTAssertEqual(item?.capabilities.contains(.allowsTrashing), false)
     }
 
     func testStoredItemTrashabilityTrueAffectedByCapabilities() async {
         let remoteInterface = MockRemoteInterface(account: Self.account)
         XCTAssert(remoteInterface.capabilities.contains(##""undelete": true,"##))
-        let metadata =
+        var metadata =
             SendableItemMetadata(ocId: "test-id", fileName: "test", account: Self.account)
+        metadata.permissions = "D"
         Self.dbManager.addItemMetadata(metadata)
         let item = await Item.storedItem(
             identifier: .init(metadata.ocId),
@@ -1027,9 +1035,11 @@ final class ItemPropertyTests: NextcloudFileProviderKitTestCase {
 
     func testCapabilitiesTrashing() {
         // Case 1: Can be trashed
-        let trashableMetadata = SendableItemMetadata(
+        var trashableMetadata = SendableItemMetadata(
             ocId: "trashable-id", fileName: "trashable.txt", account: Self.account
         )
+        trashableMetadata.permissions = "GD"
+        trashableMetadata.lock = false
         let canTrashItem = Item(
             metadata: trashableMetadata,
             parentItemIdentifier: .rootContainer,
@@ -1044,6 +1054,8 @@ final class ItemPropertyTests: NextcloudFileProviderKitTestCase {
             canTrashItem.capabilities.contains(.allowsTrashing),
             "Item should be trashable if server supports it."
         )
+
+        XCTAssertTrue(canTrashItem.capabilities.contains(.allowsDeleting))
 
         // Case 2: Server does not support trash
         let cannotTrashItem = Item(
@@ -1065,6 +1077,7 @@ final class ItemPropertyTests: NextcloudFileProviderKitTestCase {
         var lockedMetadata = SendableItemMetadata(
             ocId: "locked-trash-id", fileName: "locked.txt", account: Self.account
         )
+        lockedMetadata.permissions = "D"
         lockedMetadata.lock = true
         let cannotTrashLockedItem = Item(
             metadata: lockedMetadata,
@@ -1082,9 +1095,10 @@ final class ItemPropertyTests: NextcloudFileProviderKitTestCase {
         )
 
         // Case 4: Item is a lock file
-        let lockFileMetadata = SendableItemMetadata(
+        var lockFileMetadata = SendableItemMetadata(
             ocId: "lockfile-id", fileName: ".~lock.file.docx#", account: Self.account
         )
+        lockFileMetadata.permissions = "D"
         let cannotTrashLockFileItem = Item(
             metadata: lockFileMetadata,
             parentItemIdentifier: .rootContainer,
@@ -1099,6 +1113,23 @@ final class ItemPropertyTests: NextcloudFileProviderKitTestCase {
             cannotTrashLockFileItem.capabilities.contains(.allowsTrashing),
             "Office lock files should not be trashable."
         )
+
+        // Case 5: Server supports trash, but the item does not grant deletion.
+        var readOnlyMetadata = trashableMetadata
+        readOnlyMetadata.permissions = "G"
+        let readOnlyItem = Item(
+            metadata: readOnlyMetadata,
+            parentItemIdentifier: .rootContainer,
+            account: Self.account,
+            remoteInterface: MockRemoteInterface(account: Self.account),
+            dbManager: Self.dbManager,
+            displayFileActions: false,
+            remoteSupportsTrash: true,
+            log: FileProviderLogMock()
+        )
+        XCTAssertTrue(readOnlyItem.capabilities.contains(.allowsReading))
+        XCTAssertFalse(readOnlyItem.capabilities.contains(.allowsDeleting))
+        XCTAssertFalse(readOnlyItem.capabilities.contains(.allowsTrashing))
     }
 
     func testCapabilitiesWriting() {
@@ -1376,10 +1407,7 @@ final class ItemPropertyTests: NextcloudFileProviderKitTestCase {
             log: FileProviderLogMock()
         )
 
-        // Trashing might still be allowed as it does not depend on the permission string
-        let expected: NSFileProviderItemCapabilities = [.allowsTrashing]
-
-        XCTAssertEqual(item.capabilities, expected)
+        XCTAssertTrue(item.capabilities.isEmpty)
     }
 
     func testDoesNotVendExcludingFromSync() {

@@ -59,7 +59,7 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
                 capabilities.insert(.allowsDeleting)
             }
 
-            if remoteSupportsTrash, !isLockFileName(filename) {
+            if remoteSupportsTrash, permissions.contains("D"), !isLockFileName(filename) {
                 capabilities.insert(.allowsTrashing)
             }
 
