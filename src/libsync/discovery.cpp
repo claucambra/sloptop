@@ -512,7 +512,7 @@ bool ProcessDirectoryJob::handleExcluded(const QString &path, const Entries &ent
             item->_errorString = tr("The filename cannot be encoded on your file system.");
             break;
         case CSYNC_FILE_EXCLUDE_SERVER_BLACKLISTED:
-            const auto errorString = tr("The filename is blacklisted on the server.");
+            const auto errorString = tr("The filename is denylisted on the server.");
             QString reasonString;
             if (hasForbiddenFilename) {
                 reasonString = tr("Reason: the entire filename is forbidden.");
