@@ -145,8 +145,10 @@ private Q_SLOTS:
         QCOMPARE(fakeFolder.syncJournal().caseClashConflictRecordPaths().contains(conflictRecord.path), moveFails);
         QCOMPARE(fakeFolder.currentLocalState().find(conflict) != nullptr, moveFails);
         QVERIFY(fakeFolder.currentLocalState().find(source));
-        QCOMPARE(fakeFolder.currentRemoteState().find(QStringLiteral("Documents/") + source) != nullptr, moveFails);
-        QCOMPARE(fakeFolder.currentRemoteState().find(QStringLiteral("Documents/") + renamed) != nullptr, !moveFails);
+        const QString remoteSource = QStringLiteral("Documents/") + source;
+        const QString remoteDestination = QStringLiteral("Documents/") + renamed;
+        QCOMPARE(fakeFolder.currentRemoteState().find(remoteSource) != nullptr, moveFails);
+        QCOMPARE(fakeFolder.currentRemoteState().find(remoteDestination) != nullptr, !moveFails);
     }
 
     void testNoUpload()
