@@ -16,6 +16,7 @@
 #include "syncenginetestutils.h"
 #include "folderstatusview.h"
 #include "systray.h"
+#include "theme.h"
 
 #if defined(BUILD_UPDATER) && defined(Q_OS_LINUX)
 #include "infosettings.h"
@@ -24,7 +25,6 @@
 
 #include <QDesktopServices>
 #include <QList>
-#include <QUrl>
 #endif
 
 #include <QAbstractButton>
@@ -48,6 +48,7 @@
 #include <QTest>
 #include <QToolBar>
 #include <QTreeView>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -392,6 +393,41 @@ private Q_SLOTS:
         QCOMPARE(view->currentIndex(), last->index());
         QVERIFY(visibleRow(last->index()));
         QVERIFY(scrollArea.verticalScrollBar()->value() > 0);
+    }
+
+    void autostartLinuxNote()
+    {
+        using namespace Qt::StringLiterals;
+
+        OCC::SettingsDialog dialog(nullptr);
+        const auto autostartSwitch = dialog.findChild<QAbstractButton *>(u"autostartCheckBox"_s);
+        const auto banner = dialog.findChild<QWidget *>(u"autostartLinuxNoteBanner"_s);
+        const auto icon = dialog.findChild<QLabel *>(u"autostartLinuxNoteIcon"_s);
+        const auto note = dialog.findChild<QLabel *>(u"autostartLinuxNoteLabel"_s);
+        QVERIFY(autostartSwitch);
+        QVERIFY(banner);
+        QVERIFY(icon);
+        QVERIFY(note);
+
+        autostartSwitch->setChecked(true);
+        QVERIFY(banner->isHidden());
+
+        autostartSwitch->setChecked(false);
+#ifdef Q_OS_LINUX
+        QVERIFY(!banner->isHidden());
+        QVERIFY(!icon->pixmap().isNull());
+        QVERIFY(note->openExternalLinks());
+        QVERIFY(!note->text().isEmpty());
+        const auto helpUrl = OCC::Theme::instance()->helpUrl();
+        if (helpUrl.isEmpty()) {
+            QVERIFY(!note->text().contains(u"<a href="_s));
+        } else {
+            const auto expected = QUrl(helpUrl).resolved(QUrl(u"autostart.html"_s)).toString();
+            QVERIFY(note->text().contains(u"href=\"%1\""_s.arg(expected)));
+        }
+#else
+        QVERIFY(banner->isHidden());
+#endif
     }
 
     void moveFilesToTrashVfsWarningVisibility()
