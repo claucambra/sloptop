@@ -51,6 +51,19 @@ extension DatabaseTestSuites {
             #expect(digest == "2c47862325099c167f89bc51828af8c5e73026c5c7c85d990acf8145125f2e8e", "Schema:\n\(schema)")
         }
 
+        @Test func databaseVersionsStayInTheTestProcess() async throws {
+            let url = try #require(manager.databaseURL)
+            let domain = url.deletingPathExtension().lastPathComponent
+            let settings = FileProviderDomainDefaults(identifier: .init(domain), log: FileProviderLogMock(), defaults: DatabaseTestSuites.defaults)
+            try #require(settings.latestSeenDatabaseVersion == StoreVersion.current)
+
+            await #expect(processExitsWith: .success) { [domain = domain as String] in
+                if DatabaseTestSuites.defaults.object(forKey: domain) != nil {
+                    exit(EXIT_FAILURE)
+                }
+            }
+        }
+
         @Test func reopeningAnExistingDatabaseKeepsItsRows() throws {
             let directory = try #require(manager.databaseURL).deletingLastPathComponent()
             let domain = try #require(manager.databaseURL).deletingPathExtension().lastPathComponent
@@ -60,8 +73,10 @@ extension DatabaseTestSuites {
                 account: DatabaseTestSuites.account,
                 databaseDirectory: directory,
                 fileProviderDomainIdentifier: .init(domain),
-                log: FileProviderLogMock()
+                log: FileProviderLogMock(),
+                defaults: DatabaseTestSuites.defaults
             )
+            #expect(UserDefaults.standard.object(forKey: domain) == nil)
 
             #expect(reopened.itemMetadata(ocId: "kept")?.fileName == "kept.txt")
             #expect(reopened.storeIdentity == manager.storeIdentity)
@@ -80,8 +95,10 @@ extension DatabaseTestSuites {
                 account: DatabaseTestSuites.account,
                 databaseDirectory: directory,
                 fileProviderDomainIdentifier: .init(domain),
-                log: FileProviderLogMock()
+                log: FileProviderLogMock(),
+                defaults: DatabaseTestSuites.defaults
             )
+            #expect(UserDefaults.standard.object(forKey: domain) == nil)
 
             reopened.addItemMetadata(DatabaseTestSuites.makeFile(ocId: "fresh", fileName: "fresh.txt"))
             #expect(reopened.itemMetadata(ocId: "fresh") != nil)
