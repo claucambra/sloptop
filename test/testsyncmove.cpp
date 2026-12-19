@@ -242,6 +242,72 @@ private Q_SLOTS:
         }
     }
 
+    void testLocalRenameWithSelectiveSync_data()
+    {
+        QTest::addColumn<bool>("excludeChild");
+        QTest::newRow("all-children-synced") << false;
+        QTest::newRow("one-child-excluded") << true;
+    }
+
+    void testLocalRenameWithSelectiveSync()
+    {
+        QFETCH(bool, excludeChild);
+        const auto oldPath = QStringLiteral("parentFolder");
+        const auto newPath = QStringLiteral("renamedFolder");
+        const auto excludedPath = QStringLiteral("/excluded");
+        const auto excludedFile = excludedPath + QStringLiteral("/marker.txt");
+        FakeFolder fakeFolder{FileInfo{QString(), {
+            FileInfo{oldPath, {
+                FileInfo{QStringLiteral("excluded"), {FileInfo{QStringLiteral("marker.txt"), 31, 'X'}}},
+                FileInfo{QStringLiteral("retained"), {FileInfo{QStringLiteral("keep.txt"), 17, 'Y'}}},
+            }},
+        }}};
+
+        auto expectedRemote = fakeFolder.currentRemoteState();
+        QVERIFY(expectedRemote.find(oldPath));
+        QVERIFY(expectedRemote.find(oldPath + excludedFile));
+        const auto parentId = expectedRemote.find(oldPath)->fileId;
+        const auto excludedFileId = expectedRemote.find(oldPath + excludedFile)->fileId;
+
+        if (excludeChild) {
+            const auto entry = oldPath + excludedPath + QLatin1Char('/');
+            fakeFolder.syncJournal().setSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, {entry});
+            fakeFolder.syncJournal().schedulePathForRemoteDiscovery(entry);
+        }
+        QVERIFY(fakeFolder.syncOnce());
+
+        auto expectedLocal = expectedRemote;
+        if (excludeChild)
+            expectedLocal.remove(oldPath + excludedPath);
+        QCOMPARE(fakeFolder.currentRemoteState(), expectedRemote);
+        QCOMPARE(fakeFolder.currentLocalState(), expectedLocal);
+
+        // This must be the first rename; a remote rename must not repair the journal first.
+        OperationCounter counter;
+        fakeFolder.setServerOverride(counter.functor());
+        fakeFolder.localModifier().rename(oldPath, newPath);
+        expectedRemote.rename(oldPath, newPath);
+        expectedLocal.rename(oldPath, newPath);
+        QVERIFY(fakeFolder.syncOnce());
+
+        auto remote = fakeFolder.currentRemoteState();
+        QVERIFY(!remote.find(oldPath));
+        QVERIFY(remote.find(newPath));
+        QVERIFY(remote.find(newPath + excludedFile));
+        QCOMPARE(remote.find(newPath)->fileId, parentId);
+        QCOMPARE(remote.find(newPath + excludedFile)->fileId, excludedFileId);
+        QCOMPARE(remote, expectedRemote);
+        QCOMPARE(fakeFolder.currentLocalState(), expectedLocal);
+        QCOMPARE(counter.nMOVE, 1);
+        QCOMPARE(counter.nPUT, 0);
+        QCOMPARE(counter.nMKCOL, 0);
+        QCOMPARE(counter.nDELETE, 0);
+
+        QVERIFY(fakeFolder.syncOnce());
+        QCOMPARE(fakeFolder.currentRemoteState(), expectedRemote);
+        QCOMPARE(fakeFolder.currentLocalState(), expectedLocal);
+    }
+
     void testLocalMoveDetection()
     {
         FakeFolder fakeFolder{ FileInfo::A12_B12_C12_S12() };
