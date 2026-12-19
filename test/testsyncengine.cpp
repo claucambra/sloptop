@@ -20,6 +20,7 @@
 #include "syncoptions.h"
 
 #include <QFile>
+#include <QSaveFile>
 #include <QtTest>
 
 #include <filesystem>
@@ -283,11 +284,127 @@ private Q_SLOTS:
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
     }
 
+    void testLocalFileReplacementFileId_data()
+    {
+        QTest::addColumn<bool>("syncWhileAbsent");
+        QTest::newRow("atomic-replacement") << false;
+        QTest::newRow("delete-then-recreate") << true;
+    }
+
+    void testLocalFileReplacementFileId()
+    {
+        QFETCH(bool, syncWhileAbsent);
+        const auto path = u"A/a1"_s;
+        auto initialState = FileInfo::A12_B12_C12_S12();
+        auto *initialFile = initialState.find(path);
+        QVERIFY(initialFile);
+        // Use a padded ID so the fake server's unpadded generator cannot return it for a new file.
+        const auto originalId = QByteArrayLiteral("00000001oc1x2y3z4w");
+        initialFile->fileId = originalId;
+
+        QStringList mutations;
+        FakeFolder fakeFolder{initialState};
+        SyncJournalFileRecord record;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path.toUtf8(), &record));
+        QVERIFY(record.isValid());
+        QCOMPARE(record._fileId, originalId);
+
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation op, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            const auto verb = request.attribute(QNetworkRequest::CustomVerbAttribute).toString();
+            const bool isMoveToPath = verb == u"MOVE"_s
+                && getFilePathFromUrl(QUrl::fromEncoded(request.rawHeader(QByteArrayLiteral("Destination")))) == path;
+            if (getFilePathFromUrl(request.url()) == path || isMoveToPath) {
+                if (op == QNetworkAccessManager::PutOperation || verb == u"PUT"_s) {
+                    mutations.append(u"PUT"_s);
+                } else if (op == QNetworkAccessManager::DeleteOperation || verb == u"DELETE"_s) {
+                    mutations.append(u"DELETE"_s);
+                } else if (verb == u"MOVE"_s) {
+                    mutations.append(u"MOVE"_s);
+                }
+            }
+            return nullptr;
+        });
+
+        if (syncWhileAbsent) {
+            fakeFolder.localModifier().remove(path);
+            QVERIFY(fakeFolder.syncOnce());
+            QCOMPARE(mutations, QStringList{u"DELETE"_s});
+            QVERIFY(!fakeFolder.remoteModifier().find(path));
+            mutations.clear();
+        }
+
+        // Leave only the finished, changed file visible at the original path for the next sync.
+        const QByteArray replacement(32, 'R');
+        QSaveFile file(QDir(fakeFolder.localPath()).filePath(path));
+        file.setDirectWriteFallback(false);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(replacement), replacement.size());
+        QVERIFY(file.commit());
+        QVERIFY(fakeFolder.syncOnce());
+
+        QCOMPARE(mutations, QStringList{u"PUT"_s});
+        const auto *remoteFile = fakeFolder.remoteModifier().find(path);
+        QVERIFY(remoteFile);
+        QCOMPARE(remoteFile->size, replacement.size());
+        QCOMPARE(remoteFile->contentChar, 'R');
+        QVERIFY(!remoteFile->fileId.isEmpty());
+        if (syncWhileAbsent) {
+            QVERIFY(remoteFile->fileId != originalId);
+        } else {
+            QCOMPARE(remoteFile->fileId, originalId);
+        }
+        SyncJournalFileRecord updatedRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path.toUtf8(), &updatedRecord));
+        QVERIFY(updatedRecord.isValid());
+        QCOMPARE(updatedRecord._fileId, remoteFile->fileId);
+    }
+
     void testLocalDeleteWithReuploadForNewLocalFiles_data()
     {
         QTest::addColumn<bool>("moveToTrashEnabled");
         QTest::newRow("move to trash") << true;
         QTest::newRow("delete") << false;
+    }
+
+    void testEmlLocalMetadataPreservesLockEditorApp()
+    {
+        const auto path = QStringLiteral("locked.eml");
+        const auto owner = QStringLiteral("Editor User");
+        const auto app = QStringLiteral("richdocuments");
+        FakeFolder fakeFolder{FileInfo{}};
+        fakeFolder.localModifier().insert(path, 64, 'A');
+        QVERIFY(fakeFolder.syncOnce());
+
+        // Changing the remote file ETag forces normal discovery to persist both lock fields first.
+        fakeFolder.remoteModifier().modifyLockState(path, FileModifier::LockState::FileLocked, 1, owner, QStringLiteral("1"), app, 0, 0);
+        QVERIFY(fakeFolder.syncOnce());
+
+        SyncJournalFileRecord before;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &before));
+        QVERIFY(before.isValid());
+        QVERIFY(!before._checksumHeader.isEmpty());
+        QCOMPARE(before._lockstate._lockOwnerDisplayName, owner);
+        QCOMPARE(before._lockstate._lockEditorApp, app);
+
+        // Force a fresh listing without changing the file's server ETag. A local mtime-only
+        // change with matching .eml checksums uses the non-Down metadata update.
+        fakeFolder.remoteModifier().etag = FileInfo{}.etag;
+        const auto newMtime = QDateTime::fromSecsSinceEpoch(before._modtime + 10);
+        fakeFolder.localModifier().setModTime(path, newMtime);
+        QCOMPARE(QFileInfo(QDir(fakeFolder.localPath()).filePath(path)).lastModified().toSecsSinceEpoch(), newMtime.toSecsSinceEpoch());
+
+        ItemCompletedSpy completeSpy(fakeFolder);
+        QVERIFY(fakeFolder.syncOnce());
+        QVERIFY(!itemDidComplete(completeSpy, path));
+
+        SyncJournalFileRecord after;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &after));
+        QVERIFY(after.isValid());
+        QCOMPARE(after._modtime, newMtime.toSecsSinceEpoch());
+        QCOMPARE(after._etag, before._etag);
+        QCOMPARE(after._checksumHeader, before._checksumHeader);
+        QCOMPARE(after._lockstate._lockOwnerDisplayName, owner);
+        QCOMPARE(after._lockstate._lockEditorApp, app);
     }
 
     void testEmlLocalChecksum() {
@@ -2171,9 +2288,11 @@ private Q_SLOTS:
         conflicts = findCaseClashConflicts(fakeFolder.currentLocalState());
         QCOMPARE(conflicts.size(), 0);
 
-        // remove the other file
+        const auto untrackedCopy = u"report (case clash from 2025-01-02 123456).txt"_s;
+        fakeFolder.localModifier().insert(untrackedCopy);
         fakeFolder.remoteModifier().remove(testUpperCaseFile);
         QVERIFY(fakeFolder.syncOnce());
+        QVERIFY(fakeFolder.localModifier().find(untrackedCopy).exists());
     }
 
     void testServer_caseClash_createDiverseConflictsInsideOneFolderAndSolveThem()

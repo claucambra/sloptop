@@ -8,7 +8,8 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, closed]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A merged close has no jobs and must not cancel the PR's existing check.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'closed' && github.event.pull_request.merged == true && '-merged' || '' }}
   cancel-in-progress: true
 
 jobs:

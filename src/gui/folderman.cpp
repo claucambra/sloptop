@@ -1442,7 +1442,7 @@ void FolderMan::slotFolderSyncFinished(const SyncResult &)
         qPrintable(f->accountState()->account()->displayName()),
         qPrintable(f->remoteUrl().toString()));
 
-    if (f == _currentSyncFolder) {
+    if (f == _currentSyncFolder.data()) {
         _lastSyncFolder = _currentSyncFolder;
         _currentSyncFolder = nullptr;
     }
@@ -1670,7 +1670,11 @@ void FolderMan::removeFolder(Folder *folderToRemove)
         // Let the folder delete itself when done.
         connect(folderToRemove, &Folder::syncFinished, folderToRemove, &QObject::deleteLater);
     } else {
+        const bool releasesCurrentSync = _currentSyncFolder.data() == folderToRemove;
         delete folderToRemove;
+        if (releasesCurrentSync) {
+            startScheduledSyncSoon();
+        }
     }
 
 #ifdef Q_OS_WIN
@@ -1701,7 +1705,7 @@ void FolderMan::slotWipeFolderForAccount(AccountState *accountState)
 
         qCInfo(lcFolderMan) << "Removing " << f->alias();
 
-        const bool currentlyRunning = (_currentSyncFolder == f);
+        const bool currentlyRunning = (_currentSyncFolder.data() == f);
         if (currentlyRunning) {
             // abort the sync now
             _currentSyncFolder->slotTerminateSync();
@@ -2013,7 +2017,7 @@ static QString checkPathValidityRecursive(const QString &path)
 #endif
     const QFileInfo selFile(path);
     if (numberOfSyncJournals(selFile.filePath()) != 0) {
-        return FolderMan::tr("Please choose a different location. %1 is already being used as a sync folder.").arg(QDir::toNativeSeparators(selFile.filePath()));
+        return FolderMan::tr("A sync journal file was found in %1. Choose a different location.").arg(QDir::toNativeSeparators(selFile.filePath()));
     }
 
     if (!FileSystem::fileExists(path)) {
@@ -2189,7 +2193,7 @@ QQueue<Folder *> FolderMan::scheduleQueue() const
 
 Folder *FolderMan::currentSyncFolder() const
 {
-    return _currentSyncFolder;
+    return _currentSyncFolder.data();
 }
 
 void FolderMan::restartApplication()

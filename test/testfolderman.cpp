@@ -455,6 +455,54 @@ private Q_SLOTS:
         OCC::AccountManager::instance()->deleteAccount(accountState);
     }
 
+    void testCheckPathValidityWithExistingSyncJournal_data()
+    {
+        QTest::addColumn<QString>("journalName");
+        QTest::newRow("dot") << u".sync_test.db"_s;
+        QTest::newRow("dot-underscore") << u"._sync_test.db"_s;
+    }
+
+    void testCheckPathValidityWithExistingSyncJournal()
+    {
+        QFETCH(QString, journalName);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(ConfigFile::setConfDir(dir.path()));
+        FolderMan::resetInstance();
+        const auto resetFolderMan = qScopeGuard([] {
+            FolderMan::resetInstance();
+        });
+        const auto *folderMan = FolderMan::instance();
+        QVERIFY(folderMan->map().isEmpty());
+
+        const QDir root(dir.path());
+        QVERIFY(root.mkdir(u"local"_s));
+        const auto path = root.filePath(u"local"_s);
+        QFile ordinaryFile(QDir(path).filePath(u"notes.txt"_s));
+        QVERIFY(ordinaryFile.open(QIODevice::WriteOnly));
+        QCOMPARE(ordinaryFile.write("user data"), 9);
+        ordinaryFile.close();
+
+        const auto control = folderMan->checkPathValidityForNewFolder(path);
+        QCOMPARE(control.first, FolderMan::PathValidityResult::Valid);
+        QVERIFY(control.second.isEmpty());
+
+        QFile journal(QDir(path).filePath(journalName));
+        const QByteArray contents("existing sync state");
+        QVERIFY(journal.open(QIODevice::WriteOnly));
+        QCOMPARE(journal.write(contents), contents.size());
+        journal.close();
+
+        const auto result = folderMan->checkPathValidityForNewFolder(path);
+        QCOMPARE(result.first, FolderMan::PathValidityResult::ErrorRecursiveValidity);
+        QCOMPARE(result.second, u"A sync journal file was found in %1. Choose a different location."_s.arg(QDir::toNativeSeparators(path)));
+        QVERIFY(folderMan->map().isEmpty());
+        QVERIFY(journal.open(QIODevice::ReadOnly));
+        QCOMPARE(journal.readAll(), contents);
+        QVERIFY(ordinaryFile.open(QIODevice::ReadOnly));
+        QCOMPARE(ordinaryFile.readAll(), QByteArray("user data"));
+    }
+
     void testCheckPathValidityForNewFolder()
     {
         FolderMan::resetInstance();
@@ -522,13 +570,17 @@ private Q_SLOTS:
         QVERIFY(!folderman->checkPathValidityForNewFolder(dirPath + "/sub/ownCloud1", url2).second.isNull());
         QVERIFY(!folderman->checkPathValidityForNewFolder(dirPath + "/ownCloud2/", url2).second.isNull());
 
-        // The following both fail because they are already sync folders even if for another account
+        // Existing journals are checked before the account or registered folder conflicts.
         QUrl url3("http://anotherexample.org");
         url3.setUserName("dummy");
-        QCOMPARE(folderman->checkPathValidityForNewFolder(dirPath + "/sub/ownCloud1", url3).second, QString("Please choose a different location. %1 is already being used as a sync folder.").arg(QDir::toNativeSeparators(dirPath + "/sub/ownCloud1")));
-        QCOMPARE(folderman->checkPathValidityForNewFolder(dirPath + "/ownCloud2", url3).second, QString("Please choose a different location. %1 is already being used as a sync folder.").arg(QDir::toNativeSeparators(dirPath + "/ownCloud2")));
+        const auto journalError = u"A sync journal file was found in %1. Choose a different location."_s;
+        QCOMPARE(folderman->checkPathValidityForNewFolder(dirPath + "/sub/ownCloud1", url3).second, journalError.arg(QDir::toNativeSeparators(dirPath + "/sub/ownCloud1")));
+        QCOMPARE(folderman->checkPathValidityForNewFolder(dirPath + "/ownCloud2", url3).second, journalError.arg(QDir::toNativeSeparators(dirPath + "/ownCloud2")));
 
-        QVERIFY(!folderman->checkPathValidityForNewFolder(dirPath).second.isNull());
+        // The parent has no journal directly inside it, but contains registered sync folders.
+        const auto containingFolder = folderman->checkPathValidityForNewFolder(dirPath);
+        QCOMPARE(containingFolder.first, FolderMan::PathValidityResult::ErrorContainsFolder);
+        QCOMPARE(containingFolder.second, u"Please choose a different location. %1 is already being used as a sync folder."_s.arg(QDir::toNativeSeparators(dirPath)));
         QVERIFY(!folderman->checkPathValidityForNewFolder(dirPath + "/sub/ownCloud1/folder").second.isNull());
         QVERIFY(!folderman->checkPathValidityForNewFolder(dirPath + "/sub/ownCloud1/f").second.isNull());
 
@@ -546,10 +598,9 @@ private Q_SLOTS:
         // Not Ok
         QVERIFY(!folderman->checkPathValidityForNewFolder(dirPath + "/link2").second.isNull());
 
-        // link 3 points to an existing sync folder. To make it fail, the account must be the same
+        // link 3 points to a folder containing a journal; a different account does not bypass this check.
         QVERIFY(!folderman->checkPathValidityForNewFolder(dirPath + "/link3", url2).second.isNull());
-        // while with a different account, this is fine
-        QCOMPARE(folderman->checkPathValidityForNewFolder(dirPath + "/link3", url3).second, QString("Please choose a different location. %1 is already being used as a sync folder.").arg(dirPath + "/link3"));
+        QCOMPARE(folderman->checkPathValidityForNewFolder(dirPath + "/link3", url3).second, journalError.arg(dirPath + "/link3"));
 
         QVERIFY(!folderman->checkPathValidityForNewFolder(dirPath + "/link4").second.isNull());
         QVERIFY(!folderman->checkPathValidityForNewFolder(dirPath + "/link3/folder").second.isNull());
