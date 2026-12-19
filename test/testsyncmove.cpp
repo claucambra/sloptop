@@ -255,7 +255,10 @@ private Q_SLOTS:
         const auto oldPath = QStringLiteral("parentFolder");
         const auto newPath = QStringLiteral("renamedFolder");
         const auto excludedPath = QStringLiteral("/excluded");
-        const auto excludedFile = excludedPath + QStringLiteral("/marker.txt");
+        const QString excludedFile = excludedPath + QStringLiteral("/marker.txt");
+        const QString oldExcludedPath = oldPath + excludedPath;
+        const QString oldExcludedFile = oldPath + excludedFile;
+        const QString newExcludedFile = newPath + excludedFile;
         FakeFolder fakeFolder{FileInfo{QString(), {
             FileInfo{oldPath, {
                 FileInfo{QStringLiteral("excluded"), {FileInfo{QStringLiteral("marker.txt"), 31, 'X'}}},
@@ -265,12 +268,12 @@ private Q_SLOTS:
 
         auto expectedRemote = fakeFolder.currentRemoteState();
         QVERIFY(expectedRemote.find(oldPath));
-        QVERIFY(expectedRemote.find(oldPath + excludedFile));
+        QVERIFY(expectedRemote.find(oldExcludedFile));
         const auto parentId = expectedRemote.find(oldPath)->fileId;
-        const auto excludedFileId = expectedRemote.find(oldPath + excludedFile)->fileId;
+        const auto excludedFileId = expectedRemote.find(oldExcludedFile)->fileId;
 
         if (excludeChild) {
-            const auto entry = oldPath + excludedPath + QLatin1Char('/');
+            const QString entry = oldExcludedPath + QLatin1Char('/');
             fakeFolder.syncJournal().setSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, {entry});
             fakeFolder.syncJournal().schedulePathForRemoteDiscovery(entry);
         }
@@ -278,7 +281,7 @@ private Q_SLOTS:
 
         auto expectedLocal = expectedRemote;
         if (excludeChild)
-            expectedLocal.remove(oldPath + excludedPath);
+            expectedLocal.remove(oldExcludedPath);
         QCOMPARE(fakeFolder.currentRemoteState(), expectedRemote);
         QCOMPARE(fakeFolder.currentLocalState(), expectedLocal);
 
@@ -293,9 +296,9 @@ private Q_SLOTS:
         auto remote = fakeFolder.currentRemoteState();
         QVERIFY(!remote.find(oldPath));
         QVERIFY(remote.find(newPath));
-        QVERIFY(remote.find(newPath + excludedFile));
+        QVERIFY(remote.find(newExcludedFile));
         QCOMPARE(remote.find(newPath)->fileId, parentId);
-        QCOMPARE(remote.find(newPath + excludedFile)->fileId, excludedFileId);
+        QCOMPARE(remote.find(newExcludedFile)->fileId, excludedFileId);
         QCOMPARE(remote, expectedRemote);
         QCOMPARE(fakeFolder.currentLocalState(), expectedLocal);
         QCOMPARE(counter.nMOVE, 1);
