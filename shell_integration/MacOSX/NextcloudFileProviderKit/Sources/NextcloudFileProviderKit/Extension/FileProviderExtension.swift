@@ -609,7 +609,7 @@ import OSLog
 
         guard let dbManager else {
             logger.debug("Not providing enumerator for item because database is unavailable.", [.item: containerItemIdentifier])
-            throw NSFileProviderError(.cannotSynchronize)
+            throw NSFileProviderError(.notAuthenticated)
         }
 
         return try Enumerator(
