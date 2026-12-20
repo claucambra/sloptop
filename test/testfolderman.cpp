@@ -17,6 +17,8 @@
 #include <QtTest>
 #include <qglobal.h>
 
+#include <memory>
+
 #include "QtTest/qtestcase.h"
 #include "common/utility.h"
 #include "folderman.h"
@@ -132,6 +134,9 @@ private Q_SLOTS:
         QVERIFY(folder);
         folder->setSyncPaused(true);
 
+        const auto fakeFileId = std::make_shared<QByteArray>("73"_ba);
+        const auto finishedPropfinds = std::make_shared<int>(0);
+
         SyncJournalFileRecord record;
         record._path = "file.txt"_ba;
         record._fileId = "42oc123xyz987e"_ba;
@@ -141,6 +146,36 @@ private Q_SLOTS:
         record._etag = "etag"_ba;
         QVERIFY(folder->journalDb()->setFileRecord(record));
 
+        const auto fakeQnamOverride = [this, fakeFileId, finishedPropfinds](const QNetworkAccessManager::Operation op, const QNetworkRequest &req, QIODevice *device) {
+            Q_UNUSED(device)
+            QNetworkReply *reply = nullptr;
+
+            const auto reqVerb = req.attribute(QNetworkRequest::CustomVerbAttribute).toString();
+
+            const auto reqUrl = req.url();
+            const auto reqPath = reqUrl.path();
+
+            if (reqVerb == QStringLiteral("PROPFIND") && reqPath.endsWith(QStringLiteral("file.txt"))) {
+                const auto body = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n"
+                    "<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">\n"
+                    "  <d:response>\n"
+                    "    <d:href>" + reqPath.toUtf8() + "</d:href>\n"
+                    "    <d:propstat>\n"
+                    "      <d:prop>\n"
+                    "        <oc:fileid>" + *fakeFileId + "</oc:fileid>\n"
+                    "      </d:prop>\n"
+                    "    </d:propstat>\n"
+                    "    <d:status>HTTP/1.1 200 OK</d:status>\n"
+                    "  </d:response>\n"
+                    "</d:multistatus>\n";
+                reply = new FakePropfindReply(body, op, req, this);
+                connect(reply, &QNetworkReply::finished, this, [finishedPropfinds] { ++*finishedPropfinds; });
+            }
+
+            return reply;
+        };
+        fakeFolder.setServerOverride(fakeQnamOverride);
+
         _openedInternalLinks.clear();
         QDesktopServices::setUrlHandler(u"https"_s, this, "captureInternalLink");
         const auto cleanupHandler = qScopeGuard([] {
@@ -149,27 +184,30 @@ private Q_SLOTS:
         const auto openLink = [this](const QString &path) {
             auto *listener = static_cast<OCC::SocketListener *>(nullptr);
             return QMetaObject::invokeMethod(_fm->socketApi(),
-                                             "command_OPEN_PRIVATE_LINK",
-                                             Qt::DirectConnection,
-                                             QGenericArgument("QString", &path),
-                                             QGenericArgument("OCC::SocketListener*", &listener));
+                                                 "command_OPEN_PRIVATE_LINK",
+                                                 Qt::DirectConnection,
+                                                 QGenericArgument("QString", &path),
+                                                 QGenericArgument("OCC::SocketListener*", &listener));
         };
         const auto localFile = fakeFolder.localPath() + u"file.txt"_s;
         account->setCapabilities({});
         QVERIFY(openLink(localFile));
-        QCOMPARE(_openedInternalLinks, QList<QUrl>{QUrl{u"https://example.com/nextcloud/index.php/f/42"_s}});
+        QTRY_COMPARE(_openedInternalLinks, QList<QUrl>{QUrl{u"https://example.com/nextcloud/index.php/f/73"_s}});
 
         account->setCapabilities({{u"globalscale"_s, QVariantMap{{u"token"_s, u"abc123"_s}}}});
         QVERIFY(openLink(localFile));
-        QCOMPARE(_openedInternalLinks.size(), 2);
-        QCOMPARE(_openedInternalLinks.last(), QUrl{u"https://example.com/nextcloud/index.php/gf/abc123/42"_s});
+        QTRY_COMPARE(_openedInternalLinks.size(), 2);
+        QCOMPARE(_openedInternalLinks.last(), QUrl{u"https://example.com/nextcloud/index.php/gf/abc123/73"_s});
 
         QVERIFY(openLink(configDir.path() + u"/outside.txt"_s));
         QVERIFY(openLink(fakeFolder.localPath() + u"missing.txt"_s));
-        record._fileId.clear();
-        QVERIFY(folder->journalDb()->setFileRecord(record));
+        fakeFileId->clear();
         QVERIFY(openLink(localFile));
+        QTRY_COMPARE(*finishedPropfinds, 3);
         QCOMPARE(_openedInternalLinks.size(), 2);
+        SyncJournalFileRecord preserved;
+        QVERIFY(folder->journalDb()->getFileRecord(u"file.txt"_s, &preserved));
+        QCOMPARE(preserved._fileId, record._fileId);
     }
 
     void browserFilesActionForDirectEditor()
