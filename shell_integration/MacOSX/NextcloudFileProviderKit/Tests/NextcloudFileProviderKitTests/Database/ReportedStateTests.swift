@@ -498,6 +498,64 @@ extension DatabaseTestSuites {
         }
 
         ///
+        /// Moving a folder in the database, as a rename in Finder and the first step of a move to the trash do, takes every
+        /// row below the folder along. The rows keep their parent and name, so the rows the system received stay reported.
+        /// Pending are the folder itself, a child the system never received, a child changed after the system received it,
+        /// and a locked child, as clearing its lock token changes what the system shows.
+        ///
+        @Test(arguments: [DatabaseTestSuites.account.davFilesUrl, DatabaseTestSuites.account.trashUrl])
+        func aMovedFolderKeepsWhatTheSystemReceivedBelowItReported(destination: String) throws {
+            let folder = makeDirectory(ocId: "dir", fileName: "Dir", syncTime: 1000)
+            var subfolder = makeDirectory(ocId: "sub", fileName: "Sub", syncTime: 1000)
+            subfolder.serverUrl = folder.remotePath()
+            var locked = makeChild(ocId: "locked", of: folder, syncTime: 1000)
+            locked.lockToken = "token"
+            var changed = makeChild(ocId: "changed", of: folder, syncTime: 1000)
+            let received = [folder, subfolder, makeChild(ocId: "file", of: folder, syncTime: 1000), makeChild(ocId: "nested", of: subfolder, syncTime: 1000), locked, changed]
+            for row in received + [makeChild(ocId: "unreceived", of: folder, syncTime: 1000)] {
+                try manager.insertForTesting(row)
+            }
+            manager.markReported(received)
+            changed.etag = "changed"
+            manager.addItemMetadata(changed)
+
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "dir", newServerUrl: destination, newFileName: "Moved")
+
+            let pending = try #require(manager.pendingWorkingSetChanges(since: anchor))
+            #expect(pending.updated.map(\.ocId).sorted() == ["changed", "dir", "locked", "unreceived"])
+        }
+
+        @Test func movingAFolderStampedBeforeTheAnchorReportsOnlyNewStates() throws {
+            let folder = makeDirectory(ocId: "dir", fileName: "Dir", syncTime: 800)
+            let unchanged = makeChild(ocId: "unchanged", of: folder, syncTime: 800)
+            var changed = makeChild(ocId: "changed", of: folder, syncTime: 800)
+            var locked = makeChild(ocId: "locked", of: folder, syncTime: 800)
+            locked.lockToken = "token"
+            let unreceived = makeChild(ocId: "unreceived", of: folder, syncTime: 800)
+            let reported = [folder, unchanged, changed, locked]
+            for row in reported + [unreceived] {
+                try manager.insertForTesting(row)
+            }
+            #expect(manager.markReported(reported))
+            changed.etag = "changed"
+            manager.addItemMetadata(changed)
+            #expect(try #require(manager.pendingWorkingSetChanges(since: anchor)).updated.isEmpty)
+
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "dir", newServerUrl: DatabaseTestSuites.account.davFilesUrl, newFileName: "Moved")
+
+            let pending = try #require(manager.pendingWorkingSetChanges(since: anchor))
+            #expect(pending.updated.map(\.ocId).sorted() == ["changed", "dir", "locked", "unreceived"])
+            #expect(pending.deleted.isEmpty)
+            #expect(pending.updated.first { $0.ocId == "dir" }?.fileName == "Moved")
+            #expect(pending.updated.first { $0.ocId == "changed" }?.etag == "changed")
+            let movedLocked = try #require(pending.updated.first { $0.ocId == "locked" })
+            #expect(movedLocked.lockToken == nil)
+            let movedUnchanged = try #require(manager.itemMetadata(ocId: unchanged.ocId))
+            #expect(movedUnchanged.syncTime > anchor)
+            #expect(manager.isReportedForTesting(ocId: unchanged.ocId))
+        }
+
+        ///
         /// A late page can deliver an older state of a row outside the materialized set after the anchor passed
         /// its parent's stamp. Nothing else reaches the row then, so the repair is reported on its own.
         ///
