@@ -165,12 +165,21 @@ public:
                 // Copy the URL to ensure it's valid in the block
                 const QString capturedUrl = *preservedDataUrl;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    QMessageBox::warning(nullptr,
-                                       q->tr("Unsynchronized Content"),
-                                       q->tr("Some of your locally changed items were not uploaded yet but will be preserved."));
-                    NSURL *url = [NSURL fileURLWithPath:capturedUrl.toNSString() isDirectory:YES];
-                    qCDebug(lcFileProviderSettingsController) << "Opening directory in file viewer:" << url.path;
-                    [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+                    // A nested event loop here would hold back later main-queue blocks, such as the end of a domain reset.
+                    const auto messageBox =
+                        new QMessageBox(QMessageBox::Warning,
+                                        FileProviderSettingsController::tr("Unsynchronized Content"),
+                                        FileProviderSettingsController::tr("Some of your locally changed items were not uploaded yet but will be preserved."),
+                                        QMessageBox::Ok);
+                    messageBox->setAttribute(Qt::WA_DeleteOnClose);
+                    QObject::connect(messageBox, &QMessageBox::finished, messageBox, [capturedUrl] {
+                        NSURL *const url = [NSURL fileURLWithPath:capturedUrl.toNSString() isDirectory:YES];
+                        qCDebug(lcFileProviderSettingsController) << "Opening directory in file viewer:" << url.path;
+                        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+                    });
+                    messageBox->open();
+                    // open() alone leaves the dialog behind the active app's windows.
+                    [((__bridge NSView *)reinterpret_cast<void *>(messageBox->winId())).window orderFrontRegardless];
                 });
             } else if (!dirtyUserData.has_value() || *dirtyUserData) {
                 qCWarning(lcFileProviderSettingsController) << "Could not get preserved data URL for domain" << existingDomainId;
