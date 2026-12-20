@@ -113,27 +113,34 @@ extension DatabaseTestSuites {
         }
 
         ///
-        /// A rename keeps the row's `syncTime`, and so can an upload which stores a value built before it. Both are
-        /// new revisions, so a mark set before them no longer covers the row.
+        /// A rename refreshes the timestamp so a row older than the anchor becomes visible. A later upload-style
+        /// upsert can keep its existing timestamp but still changes the revision: the previous mark covers neither write.
         ///
         @Test func aRenameOrAnUploadAfterTheReportIsPendingAgain() throws {
-            let row = makeRow(syncTime: 1000)
+            let row = makeRow(syncTime: 800)
             manager.addItemMetadata(row)
-            manager.markReported([row])
+            #expect(manager.markReported([row]))
+            #expect(try #require(manager.pendingWorkingSetChanges(since: anchor)).updated.isEmpty)
 
             manager.renameItemMetadata(ocId: "row", newServerUrl: row.serverUrl, newFileName: "renamed.txt")
 
-            #expect(manager.itemMetadata(ocId: "row")?.syncTime == row.syncTime)
-            #expect(manager.pendingWorkingSetChanges(since: anchor)?.updated.map(\.ocId) == ["row"])
-
             let renamed = try #require(manager.itemMetadata(ocId: "row"))
-            manager.markReported([renamed])
+            #expect(renamed.syncTime > anchor)
+            #expect(renamed.fileName == "renamed.txt")
+            #expect(!manager.isReportedForTesting(ocId: "row"))
+            #expect(manager.pendingWorkingSetChanges(since: anchor)?.updated.map(\.ocId) == ["row"])
+            #expect(manager.markReported([renamed]))
+            #expect(try #require(manager.pendingWorkingSetChanges(since: anchor)).updated.isEmpty)
+
             var uploaded = renamed
             uploaded.etag = "uploaded"
             uploaded.uploaded = true
             manager.addItemMetadata(uploaded)
 
-            #expect(manager.itemMetadata(ocId: "row")?.syncTime == row.syncTime)
+            let storedUpload = try #require(manager.itemMetadata(ocId: "row"))
+            #expect(storedUpload.syncTime == renamed.syncTime)
+            #expect(storedUpload.etag == "uploaded")
+            #expect(!manager.isReportedForTesting(ocId: "row"))
             #expect(manager.pendingWorkingSetChanges(since: anchor)?.updated.map(\.ocId) == ["row"])
         }
 
