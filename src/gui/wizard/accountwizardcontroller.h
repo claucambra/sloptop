@@ -300,6 +300,8 @@ private:
     void testOwnCloudConnect();
     void completeAuthentication();
     void chooseSyncModeAfterCapabilities();
+    // Opens "Choose what to sync" with the folders in initialBlacklist unticked; the selection takes effect only when the dialog is accepted.
+    void openSelectiveSyncWithBlacklist(const QStringList &initialBlacklist);
     void fetchUserAvatar();
     void fetchRootFolderSize();
     AccountState *applyAccountChanges();
