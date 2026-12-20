@@ -113,27 +113,34 @@ extension DatabaseTestSuites {
         }
 
         ///
-        /// A rename keeps the row's `syncTime`, and so can an upload which stores a value built before it. Both are
-        /// new revisions, so a mark set before them no longer covers the row.
+        /// A rename refreshes the timestamp so a row older than the anchor becomes visible. A later upload-style
+        /// upsert can keep its existing timestamp but still changes the revision: the previous mark covers neither write.
         ///
         @Test func aRenameOrAnUploadAfterTheReportIsPendingAgain() throws {
-            let row = makeRow(syncTime: 1000)
+            let row = makeRow(syncTime: 800)
             manager.addItemMetadata(row)
-            manager.markReported([row])
+            #expect(manager.markReported([row]))
+            #expect(try #require(manager.pendingWorkingSetChanges(since: anchor)).updated.isEmpty)
 
             manager.renameItemMetadata(ocId: "row", newServerUrl: row.serverUrl, newFileName: "renamed.txt")
 
-            #expect(manager.itemMetadata(ocId: "row")?.syncTime == row.syncTime)
-            #expect(manager.pendingWorkingSetChanges(since: anchor)?.updated.map(\.ocId) == ["row"])
-
             let renamed = try #require(manager.itemMetadata(ocId: "row"))
-            manager.markReported([renamed])
+            #expect(renamed.syncTime > anchor)
+            #expect(renamed.fileName == "renamed.txt")
+            #expect(!manager.isReportedForTesting(ocId: "row"))
+            #expect(manager.pendingWorkingSetChanges(since: anchor)?.updated.map(\.ocId) == ["row"])
+            #expect(manager.markReported([renamed]))
+            #expect(try #require(manager.pendingWorkingSetChanges(since: anchor)).updated.isEmpty)
+
             var uploaded = renamed
             uploaded.etag = "uploaded"
             uploaded.uploaded = true
             manager.addItemMetadata(uploaded)
 
-            #expect(manager.itemMetadata(ocId: "row")?.syncTime == row.syncTime)
+            let storedUpload = try #require(manager.itemMetadata(ocId: "row"))
+            #expect(storedUpload.syncTime == renamed.syncTime)
+            #expect(storedUpload.etag == "uploaded")
+            #expect(!manager.isReportedForTesting(ocId: "row"))
             #expect(manager.pendingWorkingSetChanges(since: anchor)?.updated.map(\.ocId) == ["row"])
         }
 
@@ -495,6 +502,64 @@ extension DatabaseTestSuites {
             #expect(manager.itemMetadata(ocId: "row")?.visitedDirectory == true)
             #expect(manager.isReportedForTesting(ocId: "row"), "The mark follows the rewrite because the system has this remote state.")
             #expect(try #require(manager.pendingWorkingSetChanges(since: anchor)).updated.isEmpty)
+        }
+
+        ///
+        /// Moving a folder in the database, as a rename in Finder and the first step of a move to the trash do, takes every
+        /// row below the folder along. The rows keep their parent and name, so the rows the system received stay reported.
+        /// Pending are the folder itself, a child the system never received, a child changed after the system received it,
+        /// and a locked child, as clearing its lock token changes what the system shows.
+        ///
+        @Test(arguments: [DatabaseTestSuites.account.davFilesUrl, DatabaseTestSuites.account.trashUrl])
+        func aMovedFolderKeepsWhatTheSystemReceivedBelowItReported(destination: String) throws {
+            let folder = makeDirectory(ocId: "dir", fileName: "Dir", syncTime: 1000)
+            var subfolder = makeDirectory(ocId: "sub", fileName: "Sub", syncTime: 1000)
+            subfolder.serverUrl = folder.remotePath()
+            var locked = makeChild(ocId: "locked", of: folder, syncTime: 1000)
+            locked.lockToken = "token"
+            var changed = makeChild(ocId: "changed", of: folder, syncTime: 1000)
+            let received = [folder, subfolder, makeChild(ocId: "file", of: folder, syncTime: 1000), makeChild(ocId: "nested", of: subfolder, syncTime: 1000), locked, changed]
+            for row in received + [makeChild(ocId: "unreceived", of: folder, syncTime: 1000)] {
+                try manager.insertForTesting(row)
+            }
+            manager.markReported(received)
+            changed.etag = "changed"
+            manager.addItemMetadata(changed)
+
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "dir", newServerUrl: destination, newFileName: "Moved")
+
+            let pending = try #require(manager.pendingWorkingSetChanges(since: anchor))
+            #expect(pending.updated.map(\.ocId).sorted() == ["changed", "dir", "locked", "unreceived"])
+        }
+
+        @Test func movingAFolderStampedBeforeTheAnchorReportsOnlyNewStates() throws {
+            let folder = makeDirectory(ocId: "dir", fileName: "Dir", syncTime: 800)
+            let unchanged = makeChild(ocId: "unchanged", of: folder, syncTime: 800)
+            var changed = makeChild(ocId: "changed", of: folder, syncTime: 800)
+            var locked = makeChild(ocId: "locked", of: folder, syncTime: 800)
+            locked.lockToken = "token"
+            let unreceived = makeChild(ocId: "unreceived", of: folder, syncTime: 800)
+            let reported = [folder, unchanged, changed, locked]
+            for row in reported + [unreceived] {
+                try manager.insertForTesting(row)
+            }
+            #expect(manager.markReported(reported))
+            changed.etag = "changed"
+            manager.addItemMetadata(changed)
+            #expect(try #require(manager.pendingWorkingSetChanges(since: anchor)).updated.isEmpty)
+
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "dir", newServerUrl: DatabaseTestSuites.account.davFilesUrl, newFileName: "Moved")
+
+            let pending = try #require(manager.pendingWorkingSetChanges(since: anchor))
+            #expect(pending.updated.map(\.ocId).sorted() == ["changed", "dir", "locked", "unreceived"])
+            #expect(pending.deleted.isEmpty)
+            #expect(pending.updated.first { $0.ocId == "dir" }?.fileName == "Moved")
+            #expect(pending.updated.first { $0.ocId == "changed" }?.etag == "changed")
+            let movedLocked = try #require(pending.updated.first { $0.ocId == "locked" })
+            #expect(movedLocked.lockToken == nil)
+            let movedUnchanged = try #require(manager.itemMetadata(ocId: unchanged.ocId))
+            #expect(movedUnchanged.syncTime > anchor)
+            #expect(manager.isReportedForTesting(ocId: unchanged.ocId))
         }
 
         ///
