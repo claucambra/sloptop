@@ -4,11 +4,15 @@
  */
 
 #include <QtTest>
+#include <QApplication>
+#include <QScopeGuard>
+#include <QStyleOptionViewItem>
 #include <QStandardPaths>
 #include <QAbstractItemModelTester>
 
 #include "accountstate.h"
 #include "folderman.h"
+#include "folderstatusdelegate.h"
 #include "folderstatusmodel.h"
 #include "logger.h"
 #include "syncenginetestutils.h"
@@ -34,6 +38,52 @@ private Q_SLOTS:
         QStandardPaths::setTestModeEnabled(true);
 
         _folderMan = FolderMan::instance();
+    }
+
+    void limitsInlineSyncErrorsWithoutDroppingDetails()
+    {
+        FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12(), {}, {}, false};
+        auto &accountState = fakeFolder.accountState();
+        auto definition = folderDefinition(fakeFolder.localPath());
+        definition.targetPath = QStringLiteral("/");
+        const auto folder = _folderMan->addFolder(&accountState, definition);
+        QVERIFY(folder);
+        const auto removeFolder = qScopeGuard([this, folder] { _folderMan->removeFolder(folder); });
+
+        FolderStatusModel model;
+        model.setAccountState(&accountState);
+        const auto index = model.index(0, 0);
+        QVERIFY(index.isValid());
+        QCOMPARE_EQ(model.classify(index), FolderStatusModel::RootFolder);
+        const auto errors = [&] { return index.data(FolderStatusDelegate::FolderErrorMsg).toStringList(); };
+
+        Q_EMIT folder->syncEngine().syncError(QStringLiteral("First error"), ErrorCategory::GenericError);
+        QCOMPARE_EQ(errors(), QStringList{QStringLiteral("First error")});
+
+        const auto appendError = [folder](int i) {
+            Q_EMIT folder->syncEngine().syncError(QStringLiteral("Error %1").arg(i), ErrorCategory::GenericError);
+        };
+        for (auto i = 1; i < 4; ++i) {
+            appendError(i);
+        }
+        const FolderStatusDelegate delegate;
+        QStyleOptionViewItem option;
+        option.rect = QRect(0, 0, 800, 100);
+        option.font = QApplication::font();
+        const auto fourErrorHeight = delegate.sizeHint(option, index).height();
+
+        for (auto i = 4; i < 200; ++i) {
+            appendError(i);
+        }
+        QCOMPARE_EQ(delegate.sizeHint(option, index).height(), fourErrorHeight);
+        const auto preview = errors();
+        QCOMPARE_EQ(preview.size(), 4);
+        QCOMPARE_EQ(preview.at(0), QStringLiteral("First error"));
+        QCOMPARE_EQ(preview.at(2), QStringLiteral("Error 2"));
+        QVERIFY(preview.constLast().contains(QStringLiteral("197")));
+        const auto full = folder->syncResult().errorStrings();
+        QCOMPARE_EQ(full.size(), 200);
+        QCOMPARE_EQ(full.constLast(), QStringLiteral("Error 199"));
     }
 
     void startModel()
