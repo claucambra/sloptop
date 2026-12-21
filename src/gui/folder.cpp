@@ -1569,7 +1569,7 @@ void Folder::postExistingFolderNowBigActivity(const QString &folderPath) const
     const auto trailSlashFolderPath = Utility::trailingSlashPath(folderPath);
 
     auto whitelistActivityLink = ActivityLink();
-    whitelistActivityLink._label = tr("Keep syncing");
+    whitelistActivityLink._label = stopSyncing ? tr("Resume syncing") : tr("Keep syncing");
     whitelistActivityLink._primary = false;
     whitelistActivityLink._verb = ActivityLink::WhitelistFolderVerb;
 
@@ -1589,7 +1589,9 @@ void Folder::postExistingFolderNowBigActivity(const QString &folderPath) const
     existingFolderNowBigActivity._dateTime = QDateTime::fromString(QDateTime::currentDateTime().toString(), Qt::ISODate);
     existingFolderNowBigActivity._subject =
         tr("The folder %1 has surpassed the set folder size limit of %2MB.").arg(folderPath, QString::number(ConfigFile().newBigFolderSizeLimit().second));
-    existingFolderNowBigActivity._message = tr("Would you like to stop syncing this folder?");
+    existingFolderNowBigActivity._message = stopSyncing
+        ? tr("This folder is excluded from syncing because it is over the size limit. Choose Resume syncing to sync it again.")
+        : tr("This folder is still syncing. You can choose to stop syncing it.");
     existingFolderNowBigActivity._accName = _accountState->account()->displayName();
     existingFolderNowBigActivity._folder = alias();
     existingFolderNowBigActivity._file = cleanPath() + '/' + trailSlashFolderPath;
