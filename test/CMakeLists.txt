@@ -341,6 +341,10 @@ if(NOT BUILD_FILE_PROVIDER_MODULE)
     # the File Provider build crashes this test in CI for some reason
     # I'm not yet sure what's causing it as it works fine with a classic build...
     nextcloud_add_test(AccountSettings)
+    if(LINUX)
+        # The Add Folder regression includes folderwizard.h and its generated ui_*.h headers.
+        target_include_directories(AccountSettingsTest PRIVATE "$<TARGET_PROPERTY:nextcloudCore,BINARY_DIR>/nextcloudCore_autogen/include")
+    endif()
 endif()
 
 nextcloud_add_test(NetworkInformation)
