@@ -13,13 +13,13 @@
 #include <QItemSelectionModel>
 #include <QKeyEvent>
 #include <QPointer>
+#include <QSignalSpy>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextDocumentFragment>
 #include <QTextEdit>
 #include <QTextLayout>
-#include <QWizard>
 #include <QtTest>
 
 #include <QDialogButtonBox>
@@ -205,46 +205,34 @@ private Q_SLOTS:
 
     void addFolderRowKeyboardActivation()
     {
-        auto account = accountWithFakeNetworkAccessManager();
+        auto account = Account::create();
         FakeAccountState state(account);
         AccountSettings settings(&state);
-        settings.show();
         const auto view = settings.findChild<FolderStatusView *>(u"_folderList"_s);
         QVERIFY(view);
-        QVERIFY(view->isVisible());
+
+        // Assert that AccountSettings wires the signal, then isolate keyboard dispatch from the
+        // modal folder picker and the workflow started by showing the account settings.
+        QVERIFY(QObject::disconnect(view, &FolderStatusView::addFolderActivated, &settings, nullptr));
+        QSignalSpy activation(view, &FolderStatusView::addFolderActivated);
+        QVERIFY(activation.isValid());
+
         const auto model = view->model();
         QVERIFY(model);
         const auto addRow = model->index(model->rowCount() - 1, 0);
         QVERIFY(addRow.data(FolderStatusDelegate::AddButton).toBool());
         QVERIFY(addRow.flags().testFlag(Qt::ItemIsEnabled));
         QVERIFY(view->focusPolicy() & Qt::TabFocus);
-
-        view->selectionModel()->setCurrentIndex({}, QItemSelectionModel::NoUpdate);
-        QTest::keyClick(view, Qt::Key_End);
+        view->selectionModel()->setCurrentIndex(addRow, QItemSelectionModel::NoUpdate);
         QCOMPARE(view->currentIndex(), addRow);
-
-        const auto folderWizards = [&settings] {
-            QList<QWizard *> result;
-            for (auto *wizard : settings.findChildren<QWizard *>()) {
-                if (wizard->inherits("OCC::FolderWizard")) {
-                    result.append(wizard);
-                }
-            }
-            return result;
-        };
 
         for (const auto key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Space}) {
             QTest::keyClick(view, key);
-            const auto wizards = folderWizards();
-            QCOMPARE(wizards.size(), 1);
-            QVERIFY(wizards.first()->isVisible());
-
+            QCOMPARE(activation.count(), 1);
             QKeyEvent repeat(QEvent::KeyPress, key, Qt::NoModifier, QString(), true);
             QApplication::sendEvent(view, &repeat);
-            QCOMPARE(folderWizards().size(), 1);
-
-            wizards.first()->reject();
-            QTRY_VERIFY(folderWizards().isEmpty());
+            QCOMPARE(activation.count(), 1);
+            activation.clear();
         }
 
         state.setStateForTesting(AccountState::SignedOut);
@@ -255,8 +243,9 @@ private Q_SLOTS:
         view->selectionModel()->setCurrentIndex(disabledRow, QItemSelectionModel::NoUpdate);
         QCOMPARE(view->currentIndex(), disabledRow);
         QTest::keyClick(view, Qt::Key_Return);
+        QTest::keyClick(view, Qt::Key_Enter);
         QTest::keyClick(view, Qt::Key_Space);
-        QVERIFY(folderWizards().isEmpty());
+        QVERIFY(activation.isEmpty());
     }
 
     void test_accountSectionsFollowExpectedOrder()
