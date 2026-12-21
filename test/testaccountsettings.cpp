@@ -47,7 +47,9 @@
 #include "configfile.h"
 #include "folderstatusdelegate.h"
 #include "folderstatusview.h"
+#ifdef Q_OS_LINUX
 #include "folderwizard.h"
+#endif
 #include "ignorelisteditor.h"
 #include "ignorelisttablewidget.h"
 
