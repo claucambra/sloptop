@@ -27,6 +27,7 @@
 #include <QFrame>
 #include <QLabel>
 #include <QPushButton>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QVBoxLayout>
 
@@ -597,6 +598,58 @@ private Q_SLOTS:
         const auto text = QTextDocumentFragment::fromHtml(description->text()).toPlainText();
         QVERIFY(text.contains(QDir::toNativeSeparators(root)));
     }
+
+#ifndef Q_OS_MACOS
+    void test_folderIgnoreList_preservesImportedLineEndings_data()
+    {
+        QTest::addColumn<bool>("accept");
+        QTest::newRow("read") << false;
+        QTest::newRow("accept") << true;
+    }
+
+    void test_folderIgnoreList_preservesImportedLineEndings()
+    {
+        QFETCH(bool, accept);
+        QVERIFY(helper.fm->map().isEmpty()); // Accept must not schedule or modify any sync connection.
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        QFile file(folder.filePath(u".sync-exclude.lst"_s));
+        const auto imported = "*.bak\r\n*.tmp"_ba;
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(imported), imported.size());
+        file.close();
+
+        IgnoreListEditor editor(nullptr, folder.path());
+        const auto ignoreTable = editor.findChild<IgnoreListTableWidget *>();
+        QVERIFY(ignoreTable);
+        const auto table = ignoreTable->findChild<QTableWidget *>(u"tableWidget"_s);
+        QVERIFY(table);
+        QCOMPARE(table->rowCount(), 2);
+        QVERIFY(table->item(0, 0));
+        QVERIFY(table->item(1, 0));
+        const auto firstPattern = table->item(0, 0)->text();
+        const auto lastPattern = table->item(1, 0)->text();
+
+        if (accept) {
+            editor.accept();
+        }
+
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        auto contents = file.readAll();
+        if (accept) {
+            // Terminators may be normalized, but neither rule may be changed.
+            contents.replace("\r\n", "\n");
+            if (contents.endsWith('\n')) {
+                contents.chop(1);
+            }
+            QCOMPARE(contents, "*.bak\n*.tmp"_ba);
+        } else {
+            QCOMPARE(contents, imported);
+        }
+        QCOMPARE(firstPattern, u"*.bak"_s);
+        QCOMPARE(lastPattern, u"*.tmp"_s);
+    }
+#endif
 
     void test_folderIgnoreList_savesOnlyOnAccept()
     {
