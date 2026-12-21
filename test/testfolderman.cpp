@@ -200,8 +200,8 @@ private Q_SLOTS:
         QVERIFY(replacement.open(QIODevice::WriteOnly));
         QCOMPARE(replacement.write(QByteArray(11, 'B')), 11);
         QVERIFY(replacement.commit());
-        QTRY_COMPARE(details.sizeString(), QLocale().formattedDataSize(11));
-        QVERIFY(!changes.isEmpty());
+        QTRY_VERIFY(!changes.isEmpty());
+        QCOMPARE(details.sizeString(), QLocale().formattedDataSize(11));
 
         auto &watcher = FileDetailsTestAccess::watcher(details);
         QVERIFY(watcher.files().contains(path));
@@ -211,14 +211,15 @@ private Q_SLOTS:
         QVERIFY(watcher.removePath(path));
         QVERIFY(QMetaObject::invokeMethod(&details, "refreshFileDetails", Qt::DirectConnection));
         QVERIFY(watcher.files().contains(path));
+        QCOMPARE(details.sizeString(), QLocale().formattedDataSize(11));
 
         changes.clear();
         QFile append(path);
         QVERIFY(append.open(QIODevice::WriteOnly | QIODevice::Append));
         QCOMPARE(append.write(QByteArray(8, 'C')), 8);
         append.close();
-        QTRY_COMPARE(details.sizeString(), QLocale().formattedDataSize(19));
-        QVERIFY(!changes.isEmpty());
+        QTRY_VERIFY(!changes.isEmpty());
+        QCOMPARE(details.sizeString(), QLocale().formattedDataSize(19));
     }
 
     void internalLinkSocketAction()
