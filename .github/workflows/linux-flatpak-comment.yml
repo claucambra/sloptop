@@ -19,32 +19,54 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            // Discover the origin pull request ID.
-            // Since GitHub does not include any pull requests from forks as part of a WorkflowRun we need to look up the PR ourselves.
-            const pullRequestsForThisBranch = await github.rest.repos.listPullRequestsAssociatedWithCommit({
-              owner: context.payload.workflow_run.head_repository.owner.login,
-              repo: context.payload.workflow_run.head_repository.name,
-              commit_sha: context.payload.workflow_run.head_branch,
-            });
-            const latestPullRequest = pullRequestsForThisBranch.data.sort((a, b) => b.id - a.id)[0];
-            if (!latestPullRequest) {
-              console.log("Could not find recent pull request related to this workflow run");
-              return;
-            };
-            const prId = latestPullRequest.number;
-            console.log(`Discovered pull request #${prId}`);
-
-            const workflowArtifacts = await github.rest.actions.listWorkflowRunArtifacts({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              run_id: context.payload.workflow_run.id,
-            });
-            const artifact = workflowArtifacts.data.artifacts.filter((artifact) => artifact.name == "com.claudiocambra.sloptop.flatpak")[0];
-
-            if (!artifact) {
-              console.log("Could not find matching artifact");
+            const run = context.payload.workflow_run;
+            const { owner, repo } = context.repo;
+            const headRepo = run.head_repository;
+            if (!headRepo?.full_name || !run.head_branch || !/^[0-9a-f]{40}$/i.test(run.head_sha ?? '')) {
+              console.log('Missing exact pull request head for this workflow run');
               return;
             }
+
+            const associated = run.pull_requests ?? [];
+            if (associated.length > 1 || (associated.length === 1 && !Number.isSafeInteger(associated[0].number))) {
+              console.log('Ambiguous pull request association for this workflow run');
+              return;
+            }
+            const origin = associated[0];
+            // A generic Flatpak artifact name cannot identify its originating PR.
+            if (!origin) {
+              console.log('The workflow run has no originating pull request association');
+              return;
+            }
+            const prId = origin.number;
+            let pr;
+            try {
+              ({ data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prId }));
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              return;
+            }
+            if (pr.state !== 'open' || pr.base.repo?.full_name !== `${owner}/${repo}` ||
+                (origin?.base?.ref && pr.base.ref !== origin.base.ref) ||
+                pr.head.repo?.full_name !== headRepo.full_name || pr.head.ref !== run.head_branch ||
+                pr.head.sha !== run.head_sha) {
+              console.log('The originating pull request no longer matches this build');
+              return;
+            }
+            console.log(`Discovered pull request #${prId}`);
+
+            const workflowArtifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              owner, repo, run_id: run.id,
+            });
+            const matchingArtifacts = workflowArtifacts.filter(
+              artifact => artifact.name === "com.claudiocambra.sloptop.flatpak"
+            );
+
+            if (matchingArtifacts.length !== 1 || matchingArtifacts[0].expired !== false) {
+              console.log("No unique unexpired Flatpak artifact for this workflow run");
+              return;
+            }
+            const artifact = matchingArtifacts[0];
 
             // artifact.url and artifact.archive_download_url contain a URL that's supposed to be used by API clients only
             const artifactUrl = `${process.env.GITHUB_SERVER_URL}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.payload.workflow_run.id}/artifacts/${artifact.id}`;
