@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QQuickWindow>
 #include <QScopeGuard>
+#include <QSignalBlocker>
 
 #include "activity/activitylistmodel.h"
 #include "activity/sortedactivitylistmodel.h"
@@ -115,9 +116,15 @@ private Q_SLOTS:
         account->setCredentials(new FakeCredentials(network));
 
         const auto manager = AccountManager::instance();
-        const auto state = manager->addAccount(account);
+        const auto trayAccountCount = UserModel::instance()->count();
+        const auto state = [&] {
+            // This account belongs to the summary fixture, not the tray singleton.
+            const QSignalBlocker blockAccountAdded(manager);
+            return manager->addAccount(account);
+        }();
         QVERIFY(state);
         const auto removeAccount = qScopeGuard([manager, state] { manager->removeAccountState(state); });
+        QCOMPARE(UserModel::instance()->count(), trayAccountCount);
         const auto ownedState = manager->account(account->displayName());
         QCOMPARE(ownedState.data(), state);
         const auto deliverValidation = [state](ConnectionValidator::Status status) {
@@ -128,6 +135,7 @@ private Q_SLOTS:
         auto definition = folderDefinition(syncRoot.path());
         definition.paused = true;
         const auto folderMan = FolderMan::instance();
+        connect(state, &AccountState::stateChanged, folderMan, &FolderMan::slotAccountStateChanged);
         const auto folder = folderMan->addFolder(state, definition);
         QVERIFY(folder);
         const auto removeFolder = qScopeGuard([folderMan, folder] { folderMan->removeFolder(folder); });
