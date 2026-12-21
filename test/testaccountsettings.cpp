@@ -23,12 +23,17 @@
 #include <QtTest>
 
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFrame>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "account.h"
@@ -39,8 +44,10 @@
 #include "theme.h"
 
 #include "accountsettings.h"
+#include "configfile.h"
 #include "folderstatusdelegate.h"
 #include "folderstatusview.h"
+#include "folderwizard.h"
 #include "ignorelisteditor.h"
 #include "ignorelisttablewidget.h"
 
@@ -248,6 +255,90 @@ private Q_SLOTS:
         QTest::keyClick(view, Qt::Key_Space);
         QVERIFY(activation.isEmpty());
     }
+
+#ifdef Q_OS_LINUX
+    void addFolderCreationFailureRestoresExistingSyncScheduling()
+    {
+        QTemporaryDir configRoot;
+        QTemporaryDir localRoot;
+        QVERIFY(configRoot.isValid());
+        QVERIFY(localRoot.isValid());
+        const auto previousConfig = ConfigFile().configPath();
+        QVERIFY(ConfigFile::setConfDir(configRoot.path()));
+        const auto restoreConfig = qScopeGuard([&] { ConfigFile::setConfDir(previousConfig); });
+
+        bool siblingStarted = false;
+        const auto account = accountWithFakeNetworkAccessManager();
+        FakeAccountState state(account);
+        AccountSettings settings(&state);
+        FolderWizard wizard(account, &settings);
+        // Exercise the real accepted-signal handler without opening the native picker or loading remote listings.
+        QVERIFY(QObject::connect(&wizard, SIGNAL(accepted()), &settings, SLOT(slotFolderWizardAccepted())));
+
+        const auto manager = helper.fm;
+        QVERIFY(manager->map().isEmpty());
+        const auto restoreFolders = qScopeGuard([manager] {
+            manager->unloadAndDeleteAllFolders();
+            manager->setSyncEnabled(true);
+        });
+        manager->setSyncEnabled(false); // Same scheduler state as AccountSettings::slotAddFolder.
+        const QDir root(localRoot.path());
+        QVERIFY(root.mkdir(u"sibling"_s));
+        auto definition = FolderDefinition{};
+        definition.alias = u"Wizard scheduling sibling"_s;
+        definition.localPath = FolderDefinition::prepareLocalPath(root.filePath(u"sibling"_s));
+        definition.targetPath = u"/"_s;
+        definition.virtualFilesMode = Vfs::Off;
+        const auto sibling = manager->addFolder(&state, definition);
+        QVERIFY(sibling);
+        QVERIFY(sibling->canSync());
+        manager->scheduleFolder(sibling);
+        QVERIFY(manager->scheduleQueue().contains(sibling));
+        const auto siblingAlias = sibling->alias();
+
+        QVERIFY(root.mkdir(u"selected"_s));
+        const auto selectedPath = root.filePath(u"selected"_s);
+        wizard.setField(u"sourceFolder"_s, selectedPath);
+        wizard.setProperty("targetPath", u"/Selected"_s);
+        wizard.setProperty("useVirtualFiles", false);
+        QCOMPARE(wizard.field(u"sourceFolder"_s).toString(), selectedPath);
+        QVERIFY(root.rmdir(u"selected"_s));
+        QFile replacement(selectedPath);
+        QVERIFY(replacement.open(QIODevice::WriteOnly));
+        QCOMPARE(replacement.write("file"), 4);
+        replacement.close();
+
+        connect(sibling, &Folder::syncStateChange, &settings, [&] {
+            siblingStarted |= sibling->syncResult().status() == SyncResult::SyncPrepare;
+        });
+
+        QStringList warningTitles;
+        QTimer dismissWarning;
+        connect(&dismissWarning, &QTimer::timeout, &settings, [&] {
+            for (const auto box : settings.findChildren<QMessageBox *>()) {
+                if (box->isVisible()) {
+                    warningTitles.append(box->windowTitle());
+                    box->accept();
+                }
+            }
+        });
+        dismissWarning.start(1);
+        Q_EMIT wizard.accepted();
+        dismissWarning.stop();
+
+        QCOMPARE(warningTitles, QStringList{AccountSettings::tr("Folder creation failed")});
+        QVERIFY(QFileInfo(selectedPath).isFile());
+        QCOMPARE(manager->map().size(), 1);
+        QCOMPARE(manager->map().value(siblingAlias), sibling);
+
+        // If the modal loop did not dispatch the sibling, drive the scheduler once directly.
+        if (!siblingStarted) {
+            QVERIFY(QMetaObject::invokeMethod(manager, "slotStartScheduledFolderSync", Qt::DirectConnection));
+        }
+        QVERIFY2(siblingStarted, "A failed Add Folder wizard must not block existing queued syncs");
+        QVERIFY(!manager->scheduleQueue().contains(sibling));
+    }
+#endif
 
     void test_accountSectionsFollowExpectedOrder()
     {
