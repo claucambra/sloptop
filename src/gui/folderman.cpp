@@ -2175,10 +2175,7 @@ bool FolderMan::ignoreHiddenFiles() const
 
 void FolderMan::setIgnoreHiddenFiles(bool ignore)
 {
-    if (_folderMap.empty()) {
-        ConfigFile().setIgnoreHiddenFilesWithoutFolders(ignore);
-        return;
-    }
+    ConfigFile().setIgnoreHiddenFilesWithoutFolders(ignore);
 
     for (const auto folder : std::as_const(_folderMap)) {
         folder->setIgnoreHiddenFiles(ignore);

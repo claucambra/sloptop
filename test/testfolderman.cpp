@@ -117,6 +117,39 @@ private Q_SLOTS:
         QVERIFY(!folderMan->ignoreHiddenFiles());
     }
 
+    void testHiddenFilesPreferenceSurvivesRemovingLastFolder()
+    {
+        QTemporaryDir configDir;
+        QVERIFY(configDir.isValid());
+        QVERIFY(ConfigFile::setConfDir(configDir.path()));
+        FolderMan::resetInstance();
+        FakeFolder fakeFolder{FileInfo{}};
+        const auto resetFolderMan = qScopeGuard([] {
+            FolderMan::resetInstance();
+        });
+
+        auto *folderMan = FolderMan::instance();
+        QVERIFY(folderMan->map().isEmpty());
+        folderMan->setIgnoreHiddenFiles(false);
+
+        const auto folder = folderMan->addFolder(&fakeFolder.accountState(), folderDefinition(fakeFolder.localPath()));
+        QVERIFY(folder);
+        folder->setSyncPaused(true);
+        QCOMPARE(folderMan->map().size(), 1);
+
+        folderMan->setIgnoreHiddenFiles(true);
+        QVERIFY(folder->ignoreHiddenFiles());
+        folderMan->removeFolder(folder);
+
+        QVERIFY(folderMan->map().isEmpty());
+        QVERIFY(folderMan->ignoreHiddenFiles());
+
+        FolderMan::resetInstance();
+        folderMan = FolderMan::instance();
+        QVERIFY(folderMan->map().isEmpty());
+        QVERIFY(folderMan->ignoreHiddenFiles());
+    }
+
     void internalLinkSocketAction()
     {
         QTemporaryDir configDir;
