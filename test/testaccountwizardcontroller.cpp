@@ -24,6 +24,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QJsonDocument>
 #include <QNetworkReply>
@@ -348,6 +349,117 @@ private Q_SLOTS:
         ConfigFile::setDeviceSourcesFactory({});
         // Closes a dialog that a failed check left open.
         delete selectiveSyncDialog();
+    }
+
+    void selectiveSyncEstimateCountsDirectFilesPerDirectory_data()
+    {
+        QTest::addColumn<qint64>("rootFileSize");
+        QTest::addColumn<qint64>("branchFileSize");
+        QTest::addColumn<qint64>("selectedFileSize");
+        QTest::addColumn<bool>("branchSizeKnown");
+        QTest::addColumn<int>("duplicateRootFile");
+        QTest::addColumn<bool>("newestListingFails");
+
+        QTest::newRow("nested selection") << qint64{100} << qint64{5} << qint64{10} << true << 0 << false;
+        QTest::newRow("known zero") << qint64{0} << qint64{0} << qint64{0} << true << 0 << false;
+        QTest::newRow("missing direct file size") << qint64{100} << qint64{5} << qint64{10} << false << 0 << false;
+        QTest::newRow("duplicate direct file response") << qint64{100} << qint64{5} << qint64{10} << true << 1 << false;
+        QTest::newRow("duplicate response with conflicting type") << qint64{100} << qint64{5} << qint64{10} << true << 2 << false;
+        QTest::newRow("late success after newer failure") << qint64{100} << qint64{5} << qint64{10} << true << 0 << true;
+    }
+
+    void selectiveSyncEstimateCountsDirectFilesPerDirectory()
+    {
+        QFETCH(qint64, rootFileSize);
+        QFETCH(qint64, branchFileSize);
+        QFETCH(qint64, selectedFileSize);
+        QFETCH(bool, branchSizeKnown);
+        QFETCH(int, duplicateRootFile);
+        QFETCH(bool, newestListingFails);
+
+        FileInfo root;
+        root.createDir(u"Branch"_s);
+        root.createDir(u"Branch/Included"_s);
+        root.createDir(u"Branch/Excluded"_s);
+        const auto rootFile = root.create(u"root.txt"_s, rootFileSize, 'r');
+        QVERIFY(rootFile);
+        rootFile->extraDavProperties = "<oc:size>" + QByteArray::number(rootFileSize) + "</oc:size>";
+        const auto directFile = root.create(u"Branch/direct.txt"_s, branchFileSize, 'd');
+        QVERIFY(directFile);
+        if (branchSizeKnown) {
+            directFile->extraDavProperties = "<oc:size>" + QByteArray::number(branchFileSize) + "</oc:size>";
+        }
+        root.create(u"Branch/Included/selected.txt"_s, selectedFileSize, 's');
+        root.create(u"Branch/Excluded/not-selected.txt"_s, 500, 'x');
+        auto account = Account::create();
+        account->setUrl(QUrl(u"http://admin:admin@localhost/owncloud"_s));
+        auto *network = new FakeQNAM(root);
+        account->setCredentials(new FakeCredentials{network});
+        bool duplicateInjected = false;
+        int branchRequests = 0;
+        QPointer<FakePropfindReply> heldReply;
+        network->setOverride([&](auto operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            const bool isBranch = request.url().adjusted(QUrl::StripTrailingSlash).path().endsWith(u"/Branch"_s);
+            if (newestListingFails && isBranch) {
+                if (++branchRequests > 1) {
+                    return new FakeErrorReply(operation, request, network, 500);
+                }
+                heldReply = new FakePropfindReply(root, operation, request, network);
+                // The fixture schedules a queued response; hold it until the new request fails.
+                QCoreApplication::removePostedEvents(heldReply, QEvent::MetaCall);
+                return heldReply;
+            }
+            if (duplicateRootFile && !isBranch) {
+                auto *reply = new FakePropfindReply(root, operation, request, network);
+                const auto filename = reply->payload.indexOf("root.txt");
+                if (filename >= 0) {
+                    const auto begin = reply->payload.lastIndexOf("<d:response>", filename);
+                    const auto end = reply->payload.indexOf("</d:response>", filename);
+                    if (begin >= 0 && end >= 0) {
+                        auto duplicate = reply->payload.mid(begin, end - begin + QByteArrayLiteral("</d:response>").size());
+                        if (duplicateRootFile == 2) {
+                            if (!duplicate.contains("<d:resourcetype/>")) {
+                                return reply;
+                            }
+                            duplicate.replace("<d:resourcetype/>", "<d:resourcetype><d:collection/></d:resourcetype>");
+                        }
+                        reply->payload.insert(begin, duplicate);
+                        duplicateInjected = true;
+                    }
+                }
+                return reply;
+            }
+            return nullptr;
+        });
+
+        SelectiveSyncDialog dialog(account, QString(), {u"Branch/Excluded/"_s});
+        auto *tree = dialog.findChild<QTreeWidget *>();
+        QVERIFY(tree);
+        QTRY_COMPARE(tree->topLevelItemCount(), 1);
+        const auto matches = tree->findItems(u"Branch"_s, Qt::MatchExactly | Qt::MatchRecursive);
+        QCOMPARE(matches.size(), 1);
+        auto *branch = matches.constFirst();
+        QCOMPARE(branch->checkState(0), Qt::PartiallyChecked);
+        QCOMPARE(dialog.estimatedSize(), -1);
+
+        QCOMPARE(duplicateInjected, duplicateRootFile != 0);
+        QSignalSpy requestsFinished(network, &QNetworkAccessManager::finished);
+        branch->setExpanded(true);
+        if (newestListingFails) {
+            QTRY_VERIFY(heldReply);
+            branch->setExpanded(false);
+            branch->setExpanded(true);
+            QTRY_COMPARE(requestsFinished.size(), 1);
+            QCOMPARE(branchRequests, 2);
+            QCOMPARE(dialog.estimatedSize(), -1);
+            heldReply->respond();
+            QTRY_COMPARE(requestsFinished.size(), 2);
+            QCOMPARE(branch->childCount(), 0);
+        } else {
+            QTRY_COMPARE(branch->childCount(), 2);
+        }
+        const auto expectedSize = branchSizeKnown && !newestListingFails && duplicateRootFile != 2 ? rootFileSize + branchFileSize + selectedFileSize : -1;
+        QCOMPARE(dialog.estimatedSize(), expectedSize);
     }
 
     void selectiveSyncConfirmationWaitsForFolderListing_data()

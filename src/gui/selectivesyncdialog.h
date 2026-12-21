@@ -6,6 +6,7 @@
 
 #pragma once
 #include <QDialog>
+#include <QHash>
 #include <QTreeWidget>
 #include "accountfwd.h"
 
@@ -18,6 +19,7 @@ class QLabel;
 namespace OCC {
 
 class Folder;
+class LsColJob;
 
 /**
  * @brief The SelectiveSyncWidget contains a folder tree with labels
@@ -50,8 +52,6 @@ Q_SIGNALS:
     void initialListingLoaded();
 
 private Q_SLOTS:
-    void slotUpdateDirectories(QStringList);
-    void slotUpdateRootFolderFilesSize(const QStringList &subfolders);
     void slotItemExpanded(QTreeWidgetItem *);
     void slotItemChanged(QTreeWidgetItem *, int);
     void slotLscolFinishedWithError(QNetworkReply *);
@@ -59,6 +59,8 @@ private Q_SLOTS:
 
 private:
     void refreshFolders();
+    void updateDirectories(LsColJob *job, QStringList list);
+    void trackDirectFilesSize(LsColJob *job, const QString &directory);
     void recursiveInsert(QTreeWidgetItem *parent, QStringList pathTrail, QString path, qint64 size);
 
     AccountPtr _account;
@@ -78,7 +80,12 @@ private:
 
     QStringList _encryptedPaths;
 
-    qint64 _rootFilesSize = 0;
+    struct DirectoryFilesSize {
+        quint64 generation = 0;
+        qint64 bytes = -1;
+    };
+    quint64 _directoryListingGeneration = 0;
+    QHash<QString, DirectoryFilesSize> _directoryFilesSizes;
 };
 
 /**

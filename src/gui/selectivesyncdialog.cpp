@@ -23,6 +23,9 @@
 #include <QVBoxLayout>
 #include <qpushbutton.h>
 
+#include <limits>
+#include <memory>
+
 namespace OCC {
 
 
@@ -99,16 +102,14 @@ QSize SelectiveSyncWidget::sizeHint() const
 void SelectiveSyncWidget::refreshFolders()
 {
     _encryptedPaths.clear();
+    _directoryFilesSizes.clear();
 
     auto *job = new LsColJob(_account, _folderPath);
     auto props = QList<QByteArray>() << "resourcetype"
                                      << "http://owncloud.org/ns:size"
                                      << "http://nextcloud.org/ns:is-encrypted";
     job->setProperties(props);
-    connect(job, &LsColJob::directoryListingSubfolders,
-        this, &SelectiveSyncWidget::slotUpdateDirectories);
-    connect(job, &LsColJob::directoryListingSubfolders,
-        this, &SelectiveSyncWidget::slotUpdateRootFolderFilesSize);
+    trackDirectFilesSize(job, {});
     connect(job, &LsColJob::finishedWithError,
         this, &SelectiveSyncWidget::slotLscolFinishedWithError);
     connect(job, &LsColJob::directoryListingIterated,
@@ -185,9 +186,8 @@ void SelectiveSyncWidget::recursiveInsert(QTreeWidgetItem *parent, QStringList p
     }
 }
 
-void SelectiveSyncWidget::slotUpdateDirectories(QStringList list)
+void SelectiveSyncWidget::updateDirectories(LsColJob *job, QStringList list)
 {
-    auto job = qobject_cast<LsColJob *>(sender());
     QScopedValueRollback<bool> isInserting(_inserting);
     _inserting = true;
 
@@ -281,24 +281,71 @@ void SelectiveSyncWidget::slotUpdateDirectories(QStringList list)
     root->setExpanded(true);
 }
 
-void SelectiveSyncWidget::slotUpdateRootFolderFilesSize(const QStringList &subfolders)
+void SelectiveSyncWidget::trackDirectFilesSize(LsColJob *job, const QString &directory)
 {
-    const auto job = qobject_cast<LsColJob *>(sender());
-    
-    if (!job) {
-        qWarning() << "slotUpdateRootFolderFilesSize must have a valid sender";
-        return;
-    }
+    struct DirectFilesSize {
+        QHash<QString, qint64> entries;
+        qint64 bytes = 0;
+        bool hasDirectoryResponse = false;
+        bool valid = true;
+    };
+    const auto estimate = std::make_shared<DirectFilesSize>();
+    const auto generation = ++_directoryListingGeneration;
+    _directoryFilesSizes.insert(directory, {generation, -1});
 
-    _rootFilesSize = 0;
-
-    for (auto it = std::cbegin(job->_folderInfos); it != std::cend(job->_folderInfos); ++it) {
-        if (!subfolders.contains(it.key())) {
-            _rootFilesSize += it.value().size;
+    connect(job, &LsColJob::directoryListingIterated, this, [job, estimate](const QString &path, const QMap<QString, QString> &properties) {
+        const auto directoryPath = Utility::trailingSlashPath(job->reply()->request().url().path());
+        const auto resourceType = properties.constFind(QStringLiteral("resourcetype"));
+        const bool isCollection = resourceType != properties.cend() && resourceType->contains(QStringLiteral("collection"));
+        if (Utility::trailingSlashPath(path) == directoryPath) {
+            estimate->hasDirectoryResponse = true;
+            estimate->valid = estimate->valid && isCollection;
+            return;
         }
-    }
-    // A successful empty listing is ready too, even though there is no tree root.
-    Q_EMIT initialListingLoaded();
+
+        if (!path.startsWith(directoryPath) || path.mid(directoryPath.size()).contains(QLatin1Char('/')) || resourceType == properties.cend()) {
+            estimate->valid = false;
+            return;
+        }
+
+        // Non-negative values are regular file sizes; -1 identifies a collection.
+        qint64 bytes = -1;
+        if (!isCollection) {
+            bool ok = false;
+            bytes = properties.value(QStringLiteral("size")).toLongLong(&ok);
+            if (!ok || bytes < 0) {
+                estimate->valid = false;
+                return;
+            }
+        }
+        const auto existing = estimate->entries.constFind(path);
+        if (existing != estimate->entries.cend()) {
+            estimate->valid = estimate->valid && *existing == bytes;
+            return;
+        }
+        estimate->entries.insert(path, bytes);
+        if (!isCollection) {
+            if (bytes > std::numeric_limits<qint64>::max() - estimate->bytes) {
+                estimate->valid = false;
+                return;
+            }
+            estimate->bytes += bytes;
+        }
+    });
+    connect(job, &LsColJob::directoryListingSubfolders, this, [this, job, directory, estimate, generation](const QStringList &subfolders) {
+        auto listing = _directoryFilesSizes.find(directory);
+        if (listing == _directoryFilesSizes.end() || listing->generation != generation) {
+            return;
+        }
+        if (estimate->valid && estimate->hasDirectoryResponse) {
+            listing->bytes = estimate->bytes;
+        }
+        updateDirectories(job, subfolders);
+        if (directory.isEmpty()) {
+            // A successful empty listing is ready too, even if the tree has no root.
+            Q_EMIT initialListingLoaded();
+        }
+    });
 }
 
 void SelectiveSyncWidget::slotLscolFinishedWithError(QNetworkReply *r)
@@ -337,8 +384,7 @@ void SelectiveSyncWidget::slotItemExpanded(QTreeWidgetItem *item)
     auto *job = new LsColJob(_account, prefix + dir);
     job->setProperties(QList<QByteArray>() << "resourcetype"
                                            << "http://owncloud.org/ns:size");
-    connect(job, &LsColJob::directoryListingSubfolders,
-        this, &SelectiveSyncWidget::slotUpdateDirectories);
+    trackDirectFilesSize(job, dir);
     job->start();
 }
 
@@ -453,26 +499,29 @@ qint64 SelectiveSyncWidget::estimatedSize(QTreeWidgetItem *root)
     switch (root->checkState(0)) {
     case Qt::Unchecked:
         return 0;
-    case Qt::Checked:
-        return root->data(1, Qt::UserRole).toLongLong();
+    case Qt::Checked: {
+        bool ok = false;
+        const auto size = root->data(1, Qt::UserRole).toLongLong(&ok);
+        return ok && size >= 0 ? size : -1;
+    }
     case Qt::PartiallyChecked:
         break;
     }
 
-    qint64 result = 0;
-    if (root->childCount()) {
-        for (int i = 0; i < root->childCount(); ++i) {
-            auto r = estimatedSize(root->child(i));
-            if (r < 0) {
-                return r;
-            }
-            result += r;
-        }
-    } else {
-        // We did not load from the server so we have no idea how much we will sync from this branch
+    // A partial folder includes its own files, plus the selected child folders.
+    const auto directory = root->data(0, Qt::UserRole).toString();
+    auto result = _directoryFilesSizes.value(directory).bytes;
+    if (result < 0 || root->childCount() == 0) {
         return -1;
     }
-    return result + _rootFilesSize;
+    for (int i = 0; i < root->childCount(); ++i) {
+        const auto size = estimatedSize(root->child(i));
+        if (size < 0 || size > std::numeric_limits<qint64>::max() - result) {
+            return -1;
+        }
+        result += size;
+    }
+    return result;
 }
 
 
