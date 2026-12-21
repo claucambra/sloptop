@@ -152,7 +152,12 @@ void IgnoreListTableWidget::readIgnoreFile(const QString &file, const bool readO
     if (ignores.open(QIODevice::ReadOnly)) {
         while (!ignores.atEnd()) {
             auto line = QString::fromUtf8(ignores.readLine());
-            line.chop(1);
+            if (line.endsWith(u'\n')) {
+                line.chop(1);
+                if (line.endsWith(u'\r')) {
+                    line.chop(1);
+                }
+            }
             if (line == QStringLiteral("\\#*#")) {
                 continue;
             }
