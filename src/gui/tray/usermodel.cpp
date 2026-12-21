@@ -459,7 +459,23 @@ User::User(AccountStatePtr &account, const bool &isCurrent, QObject *parent)
             refreshAccountAlert();
         }
     });
-    connect(folderMan, &FolderMan::folderListChanged, this, [this](const Folder::Map &) {
+    connect(folderMan, &FolderMan::folderListChanged, this, [this](const Folder::Map &folderMap) {
+        ActivityList removedFolderNotifications;
+        for (const auto &activity : _activityModel->activityList()) {
+            // Classic oversized-folder notifications always offer whitelisting first.
+            if (activity._type != Activity::NotificationType || activity._folder.isEmpty()
+                || activity._links.isEmpty() || activity._links.first()._verb != ActivityLink::WhitelistFolderVerb) {
+                continue;
+            }
+
+            const auto folder = folderMap.value(activity._folder);
+            if (!folder || folder->accountState() != _account.data()) {
+                removedFolderNotifications.append(activity);
+                // A new sync connection at the same path may generate this ID again.
+                _notifiedNotifications.remove(activity._id);
+            }
+        }
+        _activityModel->removeActivitiesFromActivityList(removedFolderNotifications);
         updateSyncStatus();
         refreshAccountAlert();
     });
