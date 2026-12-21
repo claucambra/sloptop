@@ -507,6 +507,119 @@ private Q_SLOTS:
         QVERIFY(undecided.contains(path));
     }
 
+    void removingFolderPrunesOnlyItsOversizedFolderActivity()
+    {
+        ConfigFile config;
+        const auto previous = config.stopSyncingExistingFoldersOverLimit();
+        const auto restoreSetting = qScopeGuard([&config, previous] {
+            config.setStopSyncingExistingFoldersOverLimit(previous);
+        });
+        config.setStopSyncingExistingFoldersOverLimit(false);
+
+        const QTemporaryDir firstRoot;
+        const QTemporaryDir secondRoot;
+        QVERIFY(firstRoot.isValid());
+        QVERIFY(secondRoot.isValid());
+
+        const auto manager = _folderManHelper.fm;
+        const auto addPausedFolder = [&](const QTemporaryDir &root, const QString &alias) {
+            auto definition = FolderDefinition{};
+            definition.alias = alias;
+            definition.localPath = FolderDefinition::prepareLocalPath(root.path());
+            definition.targetPath = u"/"_s;
+            definition.virtualFilesMode = Vfs::Off;
+            definition.paused = true;
+            return manager->addFolder(_accountState, definition);
+        };
+        auto first = addPausedFolder(firstRoot, u"Removed oversized folder"_s);
+        QVERIFY(first);
+        const auto removeFirst = qScopeGuard([manager, &first] {
+            if (first) {
+                manager->removeFolder(first);
+            }
+        });
+        const auto second = addPausedFolder(secondRoot, u"Remaining oversized folder"_s);
+        QVERIFY(second);
+        const auto removeSecond = qScopeGuard([manager, second] { manager->removeFolder(second); });
+        const auto firstAlias = first->alias();
+        const auto secondAlias = second->alias();
+        QVERIFY(firstAlias != secondAlias);
+
+        const auto user = UserModel::instance()->findUserForAccount(_accountState);
+        QVERIFY(user);
+        const auto model = user->getActivityModel();
+        const auto child = u"Oversized child"_s;
+        const auto firstFile = first->cleanPath() + u"/Oversized child/"_s;
+        const auto secondFile = second->cleanPath() + u"/Oversized child/"_s;
+        QVERIFY(firstFile != secondFile);
+
+        auto unrelated = Activity{};
+        unrelated._type = Activity::NotificationType;
+        unrelated._accName = _accountState->account()->displayName();
+        unrelated._folder = firstAlias;
+        unrelated._file = first->cleanPath() + u"/Unrelated notification"_s;
+        unrelated._id = qHash(unrelated._file);
+        unrelated._subject = u"Unrelated folder notification"_s;
+        unrelated._dateTime = QDateTime::currentDateTimeUtc();
+        const auto findActivity = [model](const QString &file) {
+            for (auto row = 0; row < model->rowCount(); ++row) {
+                const auto activity = model->index(row, 0).data(ActivityListModel::ActivityRole).value<Activity>();
+                if (activity._file == file) {
+                    return activity;
+                }
+            }
+            return Activity{};
+        };
+        const auto removeActivities = qScopeGuard([&] {
+            for (const auto &file : {firstFile, secondFile, unrelated._file}) {
+                const auto activity = findActivity(file);
+                if (!activity._file.isEmpty()) {
+                    model->removeActivityFromActivityList(activity);
+                }
+            }
+        });
+
+        Q_EMIT first->syncEngine().existingFolderNowBig(child);
+        Q_EMIT second->syncEngine().existingFolderNowBig(child);
+        model->addNotificationToActivityList(unrelated);
+        QTRY_COMPARE(findActivity(firstFile)._folder, firstAlias);
+        QTRY_COMPARE(findActivity(secondFile)._folder, secondAlias);
+        QTRY_COMPARE(findActivity(unrelated._file)._subject, unrelated._subject);
+        const auto firstNotice = findActivity(firstFile);
+        const auto secondNotice = findActivity(secondFile);
+        QVERIFY(firstNotice._id != secondNotice._id);
+        QVERIFY(firstNotice._id != unrelated._id && secondNotice._id != unrelated._id);
+        QCOMPARE(firstNotice._links.size(), 2);
+        QCOMPARE(secondNotice._links.size(), 2);
+        QCOMPARE(firstNotice._links.first()._verb, ActivityLink::WhitelistFolderVerb);
+        QCOMPARE(secondNotice._links.first()._verb, ActivityLink::WhitelistFolderVerb);
+
+        manager->removeFolder(first);
+        first = nullptr;
+        QVERIFY(!manager->map().contains(firstAlias));
+        QCOMPARE(manager->map().value(secondAlias), second);
+        QCOMPARE(findActivity(secondFile)._id, secondNotice._id);
+        QCOMPARE(findActivity(unrelated._file)._subject, unrelated._subject);
+        QTRY_VERIFY(findActivity(firstFile)._file.isEmpty());
+        QCOMPARE(findActivity(secondFile)._file, secondFile);
+        QCOMPARE(findActivity(unrelated._file)._subject, unrelated._subject);
+
+        // The same local path has the same notification ID, but this is a new connection.
+        first = addPausedFolder(firstRoot, u"Re-added oversized folder"_s);
+        QVERIFY(first);
+        QVERIFY(first->alias() != firstAlias);
+        QVERIFY(first->alias() != secondAlias);
+        QCOMPARE(first->cleanPath() + u"/Oversized child/"_s, firstFile);
+        Q_EMIT first->syncEngine().existingFolderNowBig(child);
+        QTRY_COMPARE(findActivity(firstFile)._folder, first->alias());
+        const auto newNotice = findActivity(firstFile);
+        QCOMPARE(newNotice._id, firstNotice._id);
+        QCOMPARE(newNotice._links.size(), 2);
+        QCOMPARE(newNotice._links.first()._verb, ActivityLink::WhitelistFolderVerb);
+        QCOMPARE(findActivity(secondFile)._id, secondNotice._id);
+        QCOMPARE(findActivity(unrelated._file)._subject, unrelated._subject);
+    }
+
     void openMenuUpdatesOnlyChangedAccountIcon()
     {
         const auto folderMan = _folderManHelper.fm;
