@@ -10,6 +10,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
+#include <QItemSelectionModel>
+#include <QKeyEvent>
 #include <QPointer>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -35,6 +37,9 @@
 #include "theme.h"
 
 #include "accountsettings.h"
+#include "folderstatusdelegate.h"
+#include "folderstatusview.h"
+#include "folderwizard.h"
 #include "ignorelisteditor.h"
 #include "ignorelisttablewidget.h"
 
@@ -196,6 +201,52 @@ private Q_SLOTS:
         auto accountState = new FakeAccountState(account);
         QCOMPARE_EQ(accountState->state(), OCC::AccountState::Connected);
         AccountSettings a(accountState);
+    }
+
+    void addFolderRowKeyboardActivation()
+    {
+        auto account = accountWithFakeNetworkAccessManager();
+        FakeAccountState state(account);
+        AccountSettings settings(&state);
+        settings.show();
+        const auto view = settings.findChild<FolderStatusView *>(u"_folderList"_s);
+        QVERIFY(view);
+        QVERIFY(view->isVisible());
+        const auto model = view->model();
+        QVERIFY(model);
+        const auto addRow = model->index(model->rowCount() - 1, 0);
+        QVERIFY(addRow.data(FolderStatusDelegate::AddButton).toBool());
+        QVERIFY(addRow.flags().testFlag(Qt::ItemIsEnabled));
+        QVERIFY(view->focusPolicy() & Qt::TabFocus);
+
+        view->selectionModel()->setCurrentIndex({}, QItemSelectionModel::NoUpdate);
+        QTest::keyClick(view, Qt::Key_End);
+        QCOMPARE(view->currentIndex(), addRow);
+
+        for (const auto key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Space}) {
+            QTest::keyClick(view, key);
+            const auto wizards = settings.findChildren<FolderWizard *>();
+            QCOMPARE(wizards.size(), 1);
+            QVERIFY(wizards.first()->isVisible());
+
+            QKeyEvent repeat(QEvent::KeyPress, key, Qt::NoModifier, QString(), true);
+            QApplication::sendEvent(view, &repeat);
+            QCOMPARE(settings.findChildren<FolderWizard *>().size(), 1);
+
+            wizards.first()->reject();
+            QTRY_VERIFY(settings.findChildren<FolderWizard *>().isEmpty());
+        }
+
+        state.setStateForTesting(AccountState::SignedOut);
+        const auto disabledRow = model->index(model->rowCount() - 1, 0);
+        QVERIFY(disabledRow.data(FolderStatusDelegate::AddButton).toBool());
+        QVERIFY(!disabledRow.flags().testFlag(Qt::ItemIsEnabled));
+        // Normal traversal skips disabled rows; force a current index to test the guard.
+        view->selectionModel()->setCurrentIndex(disabledRow, QItemSelectionModel::NoUpdate);
+        QCOMPARE(view->currentIndex(), disabledRow);
+        QTest::keyClick(view, Qt::Key_Return);
+        QTest::keyClick(view, Qt::Key_Space);
+        QVERIFY(settings.findChildren<FolderWizard *>().isEmpty());
     }
 
     void test_accountSectionsFollowExpectedOrder()
