@@ -11,14 +11,18 @@
 
 #include <QGuiApplication>
 #include <QQuickWindow>
+#include <QScopeGuard>
+#include <QSignalBlocker>
 
 #include "activity/activitylistmodel.h"
 #include "activity/sortedactivitylistmodel.h"
 #include "activity/syncstatussummary.h"
+#include "connectionvalidator.h"
 #include "systray.h"
 #include "theme.h"
 #include "tray/usermodel.h"
 
+#include "syncenginetestutils.h"
 #include "systraysynccontroltesthelper.h"
 
 using namespace OCC;
@@ -94,6 +98,73 @@ private Q_SLOTS:
         }
         UserModel::instance()->setCurrentUserId(0);
     }
+
+#ifndef Q_OS_MACOS
+    void testConnectedSummaryKeepsPausedFolderStatus()
+    {
+        using namespace Qt::StringLiterals;
+
+        const QTemporaryDir syncRoot;
+        QVERIFY(syncRoot.isValid());
+        const auto network = new FakeQNAM({});
+        network->setOverride([network](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) {
+            return new FakeErrorReply(operation, request, network, 503);
+        });
+        auto account = Account::create();
+        account->setUrl(QUrl(u"https://paused-summary.example.invalid"_s));
+        account->setDavUser(u"paused-summary"_s);
+        account->setCredentials(new FakeCredentials(network));
+
+        const auto manager = AccountManager::instance();
+        const auto trayAccountCount = UserModel::instance()->count();
+        const auto state = [&] {
+            // This account belongs to the summary fixture, not the tray singleton.
+            const QSignalBlocker blockAccountAdded(manager);
+            return manager->addAccount(account);
+        }();
+        QVERIFY(state);
+        const auto removeAccount = qScopeGuard([manager, state] { manager->removeAccountState(state); });
+        QCOMPARE(UserModel::instance()->count(), trayAccountCount);
+        const auto ownedState = manager->account(account->displayName());
+        QCOMPARE(ownedState.data(), state);
+        const auto deliverValidation = [state](ConnectionValidator::Status status) {
+            return QMetaObject::invokeMethod(state, "slotConnectionValidatorResult", Qt::DirectConnection,
+                Q_ARG(OCC::ConnectionValidator::Status, status), Q_ARG(QStringList, QStringList{}));
+        };
+
+        auto definition = folderDefinition(syncRoot.path());
+        definition.paused = true;
+        const auto folderMan = FolderMan::instance();
+        connect(state, &AccountState::stateChanged, folderMan, &FolderMan::slotAccountStateChanged);
+        const auto folder = folderMan->addFolder(state, definition);
+        QVERIFY(folder);
+        const auto removeFolder = qScopeGuard([folderMan, folder] { folderMan->removeFolder(folder); });
+
+        QVERIFY(deliverValidation(ConnectionValidator::Connected));
+        QVERIFY(state->isConnected());
+        QVERIFY(folder->syncPaused());
+        QVERIFY(!folderMan->scheduleQueue().contains(folder));
+
+        // Load once, as an already open Activities summary does. Do not reload it on reconnect.
+        SyncStatusSummary summary;
+        summary.loadForAccount(ownedState);
+        const auto paused = SyncStatusSummary::tr("Sync paused");
+        QCOMPARE(summary.syncStatusString(), paused);
+
+        QVERIFY(deliverValidation(ConnectionValidator::Timeout));
+        QVERIFY(!state->isConnected());
+        QCOMPARE(summary.syncStatusString(), SyncStatusSummary::tr("Offline"));
+
+        QVERIFY(deliverValidation(ConnectionValidator::Connected));
+        QVERIFY(state->isConnected());
+        QVERIFY(folder->syncPaused());
+        QCOMPARE(folder->syncResult().status(), SyncResult::Paused);
+        QVERIFY(!folder->canSync());
+        QVERIFY(!folderMan->scheduleQueue().contains(folder));
+        QVERIFY(!folder->isSyncRunning());
+        QCOMPARE(summary.syncStatusString(), paused);
+    }
+#endif
 
     void testToggleShowsAndClosesTheWindow()
     {

@@ -467,7 +467,46 @@ void SyncStatusSummary::connectToFoldersProgress(const Folder::Map &folderMap)
 
 void SyncStatusSummary::onIsConnectedChanged()
 {
-    setSyncStateToConnectedState();
+    if (!_accountState || !_accountState->isConnected() || folderErrors() || needsSandboxReapproval()) {
+        setSyncStateToConnectedState();
+        return;
+    }
+
+#ifdef BUILD_FILE_PROVIDER_MODULE
+    const auto accountId = _accountState->account()->userIdAtHostWithPort();
+    if (Mac::FileProviderSettingsController::instance()->vfsEnabledForAccount(accountId)
+        || !_fileProviderDomainsWithErrors.empty()) {
+        setSyncStateToConnectedState();
+        return;
+    }
+#endif
+
+    // A reconnect does not resume paused folder connections or emit a new folder sync result.
+    bool hasPausedFolder = false;
+    for (const auto &folder : FolderMan::instance()->map()) {
+        if (!folder || folder->accountState() != _accountState.data()) {
+            continue;
+        }
+
+        const auto result = folder->syncResult();
+        if (!folder->syncPaused() || folder->isSyncRunning()
+            || result.status() != SyncResult::Paused || result.hasUnresolvedConflicts()
+#ifdef Q_OS_MACOS
+            || folder->needsSandboxBookmark()
+#endif
+        ) {
+            setSyncStateToConnectedState();
+            return;
+        }
+
+        hasPausedFolder = true;
+    }
+
+    if (hasPausedFolder) {
+        setSyncState(SyncResult::Paused);
+    } else {
+        setSyncStateToConnectedState();
+    }
 }
 
 void SyncStatusSummary::setSyncStateToConnectedState()
