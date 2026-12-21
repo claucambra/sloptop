@@ -462,7 +462,7 @@ void AdvancedSettings::slotRemotePollIntervalChanged(int seconds)
 void AdvancedSettings::updatePollIntervalVisibility()
 {
     const auto accounts = AccountManager::instance()->accounts();
-    const auto pushAvailable = std::any_of(accounts.cbegin(), accounts.cend(), [](const AccountStatePtr &accountState) -> bool {
+    const auto allAccountsSupportFilePush = !accounts.isEmpty() && std::all_of(accounts.cbegin(), accounts.cend(), [](const AccountStatePtr &accountState) -> bool {
         if (!accountState) {
             return false;
         }
@@ -473,8 +473,8 @@ void AdvancedSettings::updatePollIntervalVisibility()
         return accountPtr->capabilities().availablePushNotifications().testFlag(PushNotificationType::Files);
     });
 
-    _ui->horizontalLayoutWidget_remotePollInterval->setVisible(!pushAvailable);
-    _ui->remotePollIntervalSeparator->setVisible(!pushAvailable);
+    _ui->horizontalLayoutWidget_remotePollInterval->setVisible(!allAccountsSupportFilePush);
+    _ui->remotePollIntervalSeparator->setVisible(!allAccountsSupportFilePush);
 }
 
 void AdvancedSettings::updateMoveFilesToTrashVfsWarningIcon()
