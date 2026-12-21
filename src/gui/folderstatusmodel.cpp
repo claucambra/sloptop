@@ -246,6 +246,13 @@ QVariant FolderStatusModel::data(const QModelIndex &index, int role) const
             : QStringList();
     case FolderStatusDelegate::FolderErrorMsg: {
         auto errors = folder->syncResult().errorStrings();
+        constexpr auto maxInlineSyncErrors = 3;
+        if (errors.size() > maxInlineSyncErrors) {
+            // Keep the full error history in SyncResult and Activity, not in the Settings row.
+            const auto omitted = static_cast<int>(errors.size() - maxInlineSyncErrors);
+            errors = errors.first(maxInlineSyncErrors);
+            errors.append(tr("%n more sync error(s). Click for details.", nullptr, omitted));
+        }
         const auto legacyError = FolderMan::instance()->unsupportedConfiguration(folder->path());
         if (!legacyError) {
             // the error message might contain new lines, the delegate only expect multiple single line values
