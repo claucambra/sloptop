@@ -549,8 +549,8 @@ private Q_SLOTS:
         QVERIFY(user);
         const auto model = user->getActivityModel();
         const auto child = u"Oversized child"_s;
-        const auto firstFile = first->cleanPath() + u"/Oversized child/"_s;
-        const auto secondFile = second->cleanPath() + u"/Oversized child/"_s;
+        const QString firstFile = first->cleanPath() + u"/Oversized child/"_s;
+        const QString secondFile = second->cleanPath() + u"/Oversized child/"_s;
         QVERIFY(firstFile != secondFile);
 
         auto unrelated = Activity{};
@@ -609,7 +609,7 @@ private Q_SLOTS:
         QVERIFY(first);
         QVERIFY(first->alias() != firstAlias);
         QVERIFY(first->alias() != secondAlias);
-        QCOMPARE(first->cleanPath() + u"/Oversized child/"_s, firstFile);
+        QCOMPARE(QString(first->cleanPath() + u"/Oversized child/"_s), firstFile);
         Q_EMIT first->syncEngine().existingFolderNowBig(child);
         QTRY_COMPARE(findActivity(firstFile)._folder, first->alias());
         const auto newNotice = findActivity(firstFile);
