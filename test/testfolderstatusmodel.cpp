@@ -86,6 +86,46 @@ private Q_SLOTS:
         QCOMPARE_EQ(full.constLast(), QStringLiteral("Error 199"));
     }
 
+    void queueChangeKeepsChildrenAfterCompletedStructuralSync()
+    {
+        FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12()};
+        auto &accountState = fakeFolder.accountState();
+        QVERIFY(accountState.isConnected());
+
+        auto definition = folderDefinition(fakeFolder.localPath());
+        definition.targetPath = QStringLiteral("/");
+        const auto folder = _folderMan->addFolder(&accountState, definition);
+        QVERIFY(folder);
+        const auto cleanup = qScopeGuard([this, folder] {
+            _folderMan->removeFolder(folder);
+        });
+
+        FolderStatusModel model;
+        model.setAccountState(&accountState);
+        const auto root = model.index(0, 0);
+        QTRY_VERIFY(model.rowCount(root) > 0);
+        const QPersistentModelIndex selected(model.index(0, 0, root));
+        QVERIFY(selected.isValid());
+
+        auto item = SyncFileItemPtr::create();
+        item->_type = ItemTypeDirectory;
+        item->_instruction = CSYNC_INSTRUCTION_NEW;
+        item->_direction = SyncFileItem::Down;
+        item->_status = SyncFileItem::Success;
+        item->_file = QStringLiteral("new-directory");
+        Q_EMIT folder->syncEngine().itemCompleted(item, ErrorCategory::NoError);
+        QTRY_VERIFY(folder->syncResult().folderStructureWasChanged());
+        folder->setSyncState(SyncResult::Success);
+
+        // A queue change may come from another folder and is not a structural change.
+        Q_EMIT _folderMan->scheduleQueueChanged();
+        QVERIFY(selected.isValid());
+
+        // A genuine sync state notification must still refresh the folder's children.
+        Q_EMIT folder->syncStateChange();
+        QVERIFY(!selected.isValid());
+    }
+
     void startModel()
     {
         FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12()};

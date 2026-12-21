@@ -1221,7 +1221,9 @@ void FolderStatusModel::slotFolderScheduleQueueChanged()
 {
     // Update messages on waiting folders.
     for (const auto folder : FolderMan::instance()->map()) {
-        slotFolderSyncStateChange(folder);
+        if (folder->syncResult().status() == SyncResult::NotYetStarted) {
+            slotFolderSyncStateChange(folder);
+        }
     }
 }
 
