@@ -8,8 +8,10 @@
 #include "activity/activitydata.h"
 #include "activity/activitylistmodel.h"
 #include "configfile.h"
+#include "folder.h"
 #include "foldermantestutils.h"
 #include "logger.h"
+#include "syncengine.h"
 #include "syncenginetestutils.h"
 #include "systray.h"
 #include "tray/usermodel.h"
@@ -429,6 +431,80 @@ private Q_SLOTS:
             hasSearch |= action->text() == searchText;
         }
         QVERIFY(hasSearch);
+    }
+
+    void existingOversizedFolderShowsCurrentSyncChoice_data()
+    {
+        QTest::addColumn<bool>("stopAutomatically");
+        QTest::newRow("automatic stop") << true;
+        QTest::newRow("notification only") << false;
+    }
+
+    void existingOversizedFolderShowsCurrentSyncChoice()
+    {
+        QFETCH(bool, stopAutomatically);
+        ConfigFile config;
+        const auto previous = config.stopSyncingExistingFoldersOverLimit();
+        const auto restore = qScopeGuard([&config, previous] {
+            config.setStopSyncingExistingFoldersOverLimit(previous);
+        });
+        config.setStopSyncingExistingFoldersOverLimit(stopAutomatically);
+
+        const QTemporaryDir localRoot;
+        QVERIFY(localRoot.isValid());
+        const auto manager = _folderManHelper.fm;
+        manager->setSyncEnabled(false);
+        const auto resumeScheduling = qScopeGuard([manager] { manager->setSyncEnabled(true); });
+        auto definition = FolderDefinition{};
+        definition.alias = u"Oversized activity fixture"_s;
+        definition.localPath = FolderDefinition::prepareLocalPath(localRoot.path());
+        definition.targetPath = u"/"_s;
+        definition.virtualFilesMode = Vfs::Off;
+        const auto folder = manager->addFolder(_accountState, definition);
+        QVERIFY(folder);
+        const auto removeFolder = qScopeGuard([manager, folder] { manager->removeFolder(folder); });
+
+        const auto user = UserModel::instance()->findUserForAccount(_accountState);
+        QVERIFY(user);
+        const auto model = user->getActivityModel();
+        const auto child = u"Oversized child"_s;
+        const auto expectedFile = folder->cleanPath() + u"/Oversized child/"_s;
+        Q_EMIT folder->syncEngine().existingFolderNowBig(child);
+
+        const auto findActivity = [model, &expectedFile] {
+            for (auto row = 0; row < model->rowCount(); ++row) {
+                const auto activity = model->index(row, 0).data(ActivityListModel::ActivityRole).value<Activity>();
+                if (activity._file == expectedFile) {
+                    return activity;
+                }
+            }
+            return Activity{};
+        };
+        QTRY_COMPARE(findActivity()._file, expectedFile);
+        const auto activity = findActivity();
+        const auto removeActivity = qScopeGuard([model, &activity] { model->removeActivityFromActivityList(activity); });
+        QCOMPARE(activity._message, stopAutomatically
+                ? Folder::tr("This folder is excluded from syncing because it is over the size limit. Choose Resume syncing to sync it again.")
+                : Folder::tr("This folder is still syncing. You can choose to stop syncing it."));
+        QCOMPARE(activity._links.size(), stopAutomatically ? 1 : 2);
+        QCOMPARE(activity._links.first()._verb, ActivityLink::WhitelistFolderVerb);
+        QCOMPARE(activity._links.first()._label, stopAutomatically ? Folder::tr("Resume syncing") : Folder::tr("Keep syncing"));
+        if (!stopAutomatically) {
+            QCOMPARE(activity._links.last()._verb, ActivityLink::BlacklistFolderVerb);
+        }
+
+        const auto journal = folder->journalDb();
+        const auto path = u"Oversized child/"_s;
+        bool blacklistOk = false;
+        bool whitelistOk = false;
+        bool undecidedOk = false;
+        const auto blacklist = journal->getSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, &blacklistOk);
+        const auto whitelist = journal->getSelectiveSyncList(SyncJournalDb::SelectiveSyncWhiteList, &whitelistOk);
+        const auto undecided = journal->getSelectiveSyncList(SyncJournalDb::SelectiveSyncUndecidedList, &undecidedOk);
+        QVERIFY(blacklistOk && whitelistOk && undecidedOk);
+        QCOMPARE(blacklist.contains(path), stopAutomatically);
+        QCOMPARE(whitelist.contains(path), !stopAutomatically);
+        QVERIFY(undecided.contains(path));
     }
 
     void openMenuUpdatesOnlyChangedAccountIcon()
