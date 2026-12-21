@@ -26,7 +26,11 @@ public:
     [[nodiscard]] QModelIndex indexAt(const QPoint &point) const override;
     [[nodiscard]] QRect visualRect(const QModelIndex &index) const override;
 
+Q_SIGNALS:
+    void addFolderActivated();
+
 protected:
+    void keyPressEvent(QKeyEvent *event) override;
     void keyboardSearch(const QString &search) override;
 
 private:

@@ -10,7 +10,10 @@
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
+#include <QItemSelectionModel>
+#include <QKeyEvent>
 #include <QPointer>
+#include <QSignalSpy>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -35,6 +38,8 @@
 #include "theme.h"
 
 #include "accountsettings.h"
+#include "folderstatusdelegate.h"
+#include "folderstatusview.h"
 #include "ignorelisteditor.h"
 #include "ignorelisttablewidget.h"
 
@@ -196,6 +201,51 @@ private Q_SLOTS:
         auto accountState = new FakeAccountState(account);
         QCOMPARE_EQ(accountState->state(), OCC::AccountState::Connected);
         AccountSettings a(accountState);
+    }
+
+    void addFolderRowKeyboardActivation()
+    {
+        auto account = Account::create();
+        FakeAccountState state(account);
+        AccountSettings settings(&state);
+        const auto view = settings.findChild<FolderStatusView *>(u"_folderList"_s);
+        QVERIFY(view);
+
+        // Assert that AccountSettings wires the signal, then isolate keyboard dispatch from the
+        // modal folder picker and the workflow started by showing the account settings.
+        QVERIFY(QObject::disconnect(view, &FolderStatusView::addFolderActivated, &settings, nullptr));
+        QSignalSpy activation(view, &FolderStatusView::addFolderActivated);
+        QVERIFY(activation.isValid());
+
+        const auto model = view->model();
+        QVERIFY(model);
+        const auto addRow = model->index(model->rowCount() - 1, 0);
+        QVERIFY(addRow.data(FolderStatusDelegate::AddButton).toBool());
+        QVERIFY(addRow.flags().testFlag(Qt::ItemIsEnabled));
+        QVERIFY(view->focusPolicy() & Qt::TabFocus);
+        view->selectionModel()->setCurrentIndex(addRow, QItemSelectionModel::NoUpdate);
+        QCOMPARE(view->currentIndex(), addRow);
+
+        for (const auto key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Space}) {
+            QTest::keyClick(view, key);
+            QCOMPARE(activation.count(), 1);
+            QKeyEvent repeat(QEvent::KeyPress, key, Qt::NoModifier, QString(), true);
+            QApplication::sendEvent(view, &repeat);
+            QCOMPARE(activation.count(), 1);
+            activation.clear();
+        }
+
+        state.setStateForTesting(AccountState::SignedOut);
+        const auto disabledRow = model->index(model->rowCount() - 1, 0);
+        QVERIFY(disabledRow.data(FolderStatusDelegate::AddButton).toBool());
+        QVERIFY(!disabledRow.flags().testFlag(Qt::ItemIsEnabled));
+        // Normal traversal skips disabled rows; force a current index to test the guard.
+        view->selectionModel()->setCurrentIndex(disabledRow, QItemSelectionModel::NoUpdate);
+        QCOMPARE(view->currentIndex(), disabledRow);
+        QTest::keyClick(view, Qt::Key_Return);
+        QTest::keyClick(view, Qt::Key_Enter);
+        QTest::keyClick(view, Qt::Key_Space);
+        QVERIFY(activation.isEmpty());
     }
 
     void test_accountSectionsFollowExpectedOrder()

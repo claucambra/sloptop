@@ -7,6 +7,7 @@
 #include "folderstatusdelegate.h"
 
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSizePolicy>
@@ -49,6 +50,24 @@ QRect FolderStatusView::visualRect(const QModelIndex &index) const
         return FolderStatusDelegate::addButtonRect(rect, layoutDirection());
     }
     return rect;
+}
+
+void FolderStatusView::keyPressEvent(QKeyEvent *event)
+{
+    const auto index = currentIndex();
+    const auto key = event->key();
+    const auto isActivationKey = key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space;
+    auto modifiers = event->modifiers();
+    modifiers.setFlag(Qt::KeypadModifier, false);
+    if (isActivationKey && modifiers == Qt::NoModifier && index.data(FolderStatusDelegate::AddButton).toBool()) {
+        event->accept();
+        if (!event->isAutoRepeat() && index.flags().testFlag(Qt::ItemIsEnabled)) {
+            Q_EMIT addFolderActivated();
+        }
+        return;
+    }
+
+    QTreeView::keyPressEvent(event);
 }
 
 void FolderStatusView::keyboardSearch(const QString &search)
