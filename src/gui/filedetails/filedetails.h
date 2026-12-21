@@ -60,6 +60,8 @@ private Q_SLOTS:
     void updateFileTagModel();
 
 private:
+    friend class FileDetailsTestAccess;
+
     QString _localPath;
 
     QFileInfo _fileInfo;

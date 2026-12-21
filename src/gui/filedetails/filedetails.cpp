@@ -24,6 +24,10 @@ FileDetails::FileDetails(QObject *parent)
 void FileDetails::refreshFileDetails()
 {
     _fileInfo.refresh();
+    // A save that replaces the file can remove its native watch.
+    if (_fileInfo.exists() && !_fileWatcher.files().contains(_localPath)) {
+        _fileWatcher.addPath(_localPath);
+    }
     Q_EMIT fileChanged();
 }
 
