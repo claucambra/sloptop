@@ -1697,6 +1697,7 @@ void FolderMan::slotWipeFolderForAccount(AccountState *accountState)
     }
 
     bool success = false;
+    bool releasedCurrentSync = false;
     for (const auto &f : std::as_const(foldersToRemove)) {
         if (!f) {
             qCCritical(lcFolderMan) << "Can not remove null folder";
@@ -1742,11 +1743,16 @@ void FolderMan::slotWipeFolderForAccount(AccountState *accountState)
         unloadFolder(f);
         if (currentlyRunning) {
             delete f;
+            releasedCurrentSync = true;
         }
 
 #ifdef Q_OS_WIN
         _navigationPaneHelper.scheduleUpdateCloudStorageRegistry();
 #endif
+    }
+
+    if (releasedCurrentSync) {
+        startScheduledSyncSoon();
     }
 
     Q_EMIT folderListChanged(_folderMap);
