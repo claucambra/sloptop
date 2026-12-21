@@ -271,8 +271,9 @@ private Q_SLOTS:
 
         bool siblingStarted = false;
         const auto account = accountWithFakeNetworkAccessManager();
-        FakeAccountState state(account);
-        AccountSettings settings(&state);
+        // Folder keeps an owning AccountStatePtr, so the fake state must be heap-owned.
+        const AccountStatePtr state(new FakeAccountState(account));
+        AccountSettings settings(state.data());
         FolderWizard wizard(account, &settings);
         // Exercise the real accepted-signal handler without opening the native picker or loading remote listings.
         QVERIFY(QObject::connect(&wizard, SIGNAL(accepted()), &settings, SLOT(slotFolderWizardAccepted())));
@@ -291,7 +292,7 @@ private Q_SLOTS:
         definition.localPath = FolderDefinition::prepareLocalPath(root.filePath(u"sibling"_s));
         definition.targetPath = u"/"_s;
         definition.virtualFilesMode = Vfs::Off;
-        const auto sibling = manager->addFolder(&state, definition);
+        const auto sibling = manager->addFolder(state.data(), definition);
         QVERIFY(sibling);
         QVERIFY(sibling->canSync());
         manager->scheduleFolder(sibling);
