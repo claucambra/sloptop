@@ -19,6 +19,7 @@
 #include <QTextDocumentFragment>
 #include <QTextEdit>
 #include <QTextLayout>
+#include <QWizard>
 #include <QtTest>
 
 #include <QDialogButtonBox>
@@ -39,7 +40,6 @@
 #include "accountsettings.h"
 #include "folderstatusdelegate.h"
 #include "folderstatusview.h"
-#include "folderwizard.h"
 #include "ignorelisteditor.h"
 #include "ignorelisttablewidget.h"
 
@@ -223,18 +223,28 @@ private Q_SLOTS:
         QTest::keyClick(view, Qt::Key_End);
         QCOMPARE(view->currentIndex(), addRow);
 
+        const auto folderWizards = [&settings] {
+            QList<QWizard *> result;
+            for (auto *wizard : settings.findChildren<QWizard *>()) {
+                if (wizard->inherits("OCC::FolderWizard")) {
+                    result.append(wizard);
+                }
+            }
+            return result;
+        };
+
         for (const auto key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Space}) {
             QTest::keyClick(view, key);
-            const auto wizards = settings.findChildren<FolderWizard *>();
+            const auto wizards = folderWizards();
             QCOMPARE(wizards.size(), 1);
             QVERIFY(wizards.first()->isVisible());
 
             QKeyEvent repeat(QEvent::KeyPress, key, Qt::NoModifier, QString(), true);
             QApplication::sendEvent(view, &repeat);
-            QCOMPARE(settings.findChildren<FolderWizard *>().size(), 1);
+            QCOMPARE(folderWizards().size(), 1);
 
             wizards.first()->reject();
-            QTRY_VERIFY(settings.findChildren<FolderWizard *>().isEmpty());
+            QTRY_VERIFY(folderWizards().isEmpty());
         }
 
         state.setStateForTesting(AccountState::SignedOut);
@@ -246,7 +256,7 @@ private Q_SLOTS:
         QCOMPARE(view->currentIndex(), disabledRow);
         QTest::keyClick(view, Qt::Key_Return);
         QTest::keyClick(view, Qt::Key_Space);
-        QVERIFY(settings.findChildren<FolderWizard *>().isEmpty());
+        QVERIFY(folderWizards().isEmpty());
     }
 
     void test_accountSectionsFollowExpectedOrder()
