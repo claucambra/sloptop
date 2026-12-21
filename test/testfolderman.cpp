@@ -12,6 +12,8 @@
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QLocale>
+#include <QSaveFile>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -26,6 +28,7 @@
 #include "accountstate.h"
 #include <accountmanager.h>
 #include "configfile.h"
+#include "gui/filedetails/filedetails.h"
 #include "socketapi/socketapi.h"
 #include "socketapi/socketapi_p.h"
 #include "syncenginetestutils.h"
@@ -37,6 +40,18 @@
 
 using namespace Qt::StringLiterals;
 using namespace OCC;
+
+namespace OCC {
+class FileDetailsTestAccess
+{
+public:
+    static QFileSystemWatcher &watcher(FileDetails &details)
+    {
+        return details._fileWatcher;
+    }
+};
+} // namespace OCC
+
 
 static QByteArray fake400Response = R"(
 {"ocs":{"meta":{"status":"failure","statuscode":400,"message":"Parameter is incorrect.\n"},"data":[]}}
@@ -148,6 +163,62 @@ private Q_SLOTS:
         folderMan = FolderMan::instance();
         QVERIFY(folderMan->map().isEmpty());
         QVERIFY(folderMan->ignoreHiddenFiles());
+    }
+
+    void testFileDetailsTracksChangesAfterAtomicReplacement()
+    {
+        QTemporaryDir configDir;
+        QVERIFY(configDir.isValid());
+        QVERIFY(ConfigFile::setConfDir(configDir.path()));
+        FolderMan::resetInstance();
+        FakeFolder fakeFolder{FileInfo{}};
+        const auto resetFolderMan = qScopeGuard([] {
+            FolderMan::resetInstance();
+        });
+        auto *const folderMan = FolderMan::instance();
+        auto *const folder = folderMan->addFolder(&fakeFolder.accountState(), folderDefinition(fakeFolder.localPath()));
+        QVERIFY(folder);
+        folder->setSyncPaused(true);
+
+        fakeFolder.localModifier().insert(u"watched.txt"_s, 7, 'A');
+        const auto path = fakeFolder.localPath() + u"watched.txt"_s;
+        auto record = SyncJournalFileRecord{};
+        record._path = "watched.txt"_ba;
+        record._fileId = "42oc123xyz987e"_ba;
+        record._inode = 1;
+        record._modtime = QDateTime::currentSecsSinceEpoch();
+        record._type = ItemTypeFile;
+        record._etag = "etag"_ba;
+        QVERIFY(folder->journalDb()->setFileRecord(record));
+
+        FileDetails details;
+        details.setLocalPath(path);
+        QCOMPARE(details.sizeString(), QLocale().formattedDataSize(7));
+        QSignalSpy changes(&details, &FileDetails::fileChanged);
+
+        QSaveFile replacement(path);
+        QVERIFY(replacement.open(QIODevice::WriteOnly));
+        QCOMPARE(replacement.write(QByteArray(11, 'B')), 11);
+        QVERIFY(replacement.commit());
+        QTRY_COMPARE(details.sizeString(), QLocale().formattedDataSize(11));
+        QVERIFY(!changes.isEmpty());
+
+        auto &watcher = FileDetailsTestAccess::watcher(details);
+        QVERIFY(watcher.files().contains(path));
+
+        // Model an event for a backend that drops its file watch on replacement.
+        // Restoring the watch must not depend on the next native notification.
+        QVERIFY(watcher.removePath(path));
+        QVERIFY(QMetaObject::invokeMethod(&details, "refreshFileDetails", Qt::DirectConnection));
+        QVERIFY(watcher.files().contains(path));
+
+        changes.clear();
+        QFile append(path);
+        QVERIFY(append.open(QIODevice::WriteOnly | QIODevice::Append));
+        QCOMPARE(append.write(QByteArray(8, 'C')), 8);
+        append.close();
+        QTRY_COMPARE(details.sizeString(), QLocale().formattedDataSize(19));
+        QVERIFY(!changes.isEmpty());
     }
 
     void internalLinkSocketAction()
