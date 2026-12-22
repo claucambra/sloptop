@@ -172,6 +172,91 @@ private Q_SLOTS:
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
     }
 
+    void testAcceptedUploadKeepsRecoveryInfoWhenMetadataWriteFails()
+    {
+        const auto path = u"A/a1"_s;
+        int putRequests = 0;
+        FakeFolder folder{FileInfo::A12_B12_C12_S12()};
+        folder.account()->setCapabilities({{QStringLiteral("checksums"), QVariantMap{
+            {QStringLiteral("preferredUploadType"), QStringLiteral("SHA1")},
+            {QStringLiteral("supportedTypes"), QVariantList{QStringLiteral("SHA1")}},
+        }}});
+        SyncJournalFileRecord before;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &before));
+        QVERIFY(before.isValid());
+        folder.localModifier().appendByte(path);
+
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *outgoingData) -> QNetworkReply * {
+            if (operation != QNetworkAccessManager::PutOperation || getFilePathFromUrl(request.url()) != path) {
+                return nullptr;
+            }
+            ++putRequests;
+            if (putRequests == 1 && outgoingData) {
+                if (auto *const remote = FakePutReply::perform(folder.remoteModifier(), request, outgoingData->readAll())) {
+                    remote->checksums = request.rawHeader("OC-Checksum");
+                }
+            }
+            auto *const timeout = new FakeErrorReply(operation, request, this, 0);
+            timeout->setError(QNetworkReply::TimeoutError, u"Fixture lost the upload response"_s);
+            return timeout;
+        });
+
+        QVERIFY(!folder.syncOnce());
+        QCOMPARE(putRequests, 1);
+        const auto *const remote = folder.remoteModifier().find(path);
+        QVERIFY(remote);
+        const auto acceptedEtag = remote->etag;
+        QVERIFY(!acceptedEtag.isEmpty());
+        QVERIFY(acceptedEtag != before._etag);
+        const auto receipt = folder.syncJournal().getUploadInfo(path);
+        QVERIFY(receipt._valid);
+        QVERIFY(!receipt._contentChecksum.isEmpty());
+        QCOMPARE(receipt._contentChecksum, remote->checksums);
+        QCOMPARE(receipt._size, before._fileSize + 1);
+        QCOMPARE(folder.currentLocalState(), folder.currentRemoteState());
+
+        folder.syncJournal().close();
+        {
+            SqlDatabase database;
+            QVERIFY(database.openOrCreateReadWrite(folder.syncJournal().databaseFilePath()));
+            SqlQuery rejectMetadata(
+                "CREATE TRIGGER reject_upload_recovery BEFORE INSERT ON metadata "
+                "WHEN CAST(NEW.path AS TEXT) = 'A/a1' "
+                "BEGIN SELECT RAISE(ABORT, 'fixture rejects upload recovery metadata'); END",
+                database);
+            QVERIFY2(rejectMetadata.exec(), qPrintable(rejectMetadata.error()));
+        }
+
+        QSignalSpy recoveryErrors(&folder.syncEngine(), &SyncEngine::syncError);
+        QSignalSpy recoveryPropagation(&folder.syncEngine(), &SyncEngine::aboutToPropagate);
+        QVERIFY(!folder.syncOnce());
+        QCOMPARE(putRequests, 1);
+        QCOMPARE(recoveryErrors.size(), 1);
+        QVERIFY(recoveryErrors.at(0).at(0).toString().contains(u"fixture rejects upload recovery metadata"_s));
+        QCOMPARE(recoveryPropagation.size(), 0);
+        SyncJournalFileRecord record;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &record));
+        QCOMPARE(record._etag, before._etag);
+        const auto retainedReceipt = folder.syncJournal().getUploadInfo(path);
+        QVERIFY(retainedReceipt._valid);
+        QCOMPARE(retainedReceipt._contentChecksum, receipt._contentChecksum);
+
+        folder.syncJournal().close();
+        {
+            SqlDatabase database;
+            QVERIFY(database.openOrCreateReadWrite(folder.syncJournal().databaseFilePath()));
+            SqlQuery allowMetadata("DROP TRIGGER reject_upload_recovery", database);
+            QVERIFY2(allowMetadata.exec(), qPrintable(allowMetadata.error()));
+        }
+
+        QVERIFY(folder.syncOnce());
+        QCOMPARE(putRequests, 1);
+        QVERIFY(folder.syncJournal().getFileRecord(path, &record));
+        QCOMPARE(record._etag, acceptedEtag);
+        QVERIFY(!folder.syncJournal().getUploadInfo(path)._valid);
+        QCOMPARE(folder.currentLocalState(), folder.currentRemoteState());
+    }
+
     void testDirUpload() {
         FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12()};
         ItemCompletedSpy completeSpy(fakeFolder);

@@ -1567,7 +1567,9 @@ void ProcessDirectoryJob::processFileAnalyzeLocalInfo(
             // not locally. These also become conflicts. For in-place placeholders that's
             // not necessary: they could be replaced by real files and should then trigger
             // a regular SYNC upwards when there's no server change.
-            processFileConflict(item, path, localEntry, serverEntry, dbEntry);
+            if (!processFileConflict(item, path, localEntry, serverEntry, dbEntry)) {
+                return;
+            }
         } else if (typeChange) {
             item->_instruction = CSYNC_INSTRUCTION_TYPE_CHANGE;
             item->_direction = SyncFileItem::Up;
@@ -1647,8 +1649,9 @@ void ProcessDirectoryJob::processFileAnalyzeLocalInfo(
         finalize();
         return;
     } else if (serverModified) {
-        processFileConflict(item, path, localEntry, serverEntry, dbEntry);
-        finalize();
+        if (processFileConflict(item, path, localEntry, serverEntry, dbEntry)) {
+            finalize();
+        }
         return;
     }
 
@@ -1943,7 +1946,7 @@ void ProcessDirectoryJob::processFileAnalyzeLocalInfo(
     finalize();
 }
 
-void ProcessDirectoryJob::processFileConflict(const SyncFileItemPtr &item, ProcessDirectoryJob::PathTuple path, const LocalInfo &localEntry, const RemoteInfo &serverEntry, const SyncJournalFileRecord &dbEntry)
+bool ProcessDirectoryJob::processFileConflict(const SyncFileItemPtr &item, ProcessDirectoryJob::PathTuple path, const LocalInfo &localEntry, const RemoteInfo &serverEntry, const SyncJournalFileRecord &dbEntry)
 {
     item->_previousSize = localEntry.size;
     item->_previousModtime = localEntry.modtime;
@@ -1951,7 +1954,7 @@ void ProcessDirectoryJob::processFileConflict(const SyncFileItemPtr &item, Proce
     if (serverEntry.isDirectory && localEntry.isDirectory) {
         // Folders of the same path are always considered equals
         item->_instruction = CSYNC_INSTRUCTION_UPDATE_METADATA;
-        return;
+        return true;
     }
 
     // A conflict with a virtual should lead to virtual file download
@@ -1987,7 +1990,7 @@ void ProcessDirectoryJob::processFileConflict(const SyncFileItemPtr &item, Proce
                          << "localEntry.size:" << localEntry.size
                          << "serverEntry.modtime:" << serverEntry.modtime
                          << "localEntry.modtime:" << localEntry.modtime;
-        return;
+        return true;
     }
 
     if (!serverEntry.checksumHeader.isEmpty()) {
@@ -2016,24 +2019,29 @@ void ProcessDirectoryJob::processFileConflict(const SyncFileItemPtr &item, Proce
         // (We can't use a typical CSYNC_INSTRUCTION_UPDATE_METADATA because
         // we must not store the size/modtime from the file system)
         OCC::SyncJournalFileRecord rec;
-        if (_discoveryData->_statedb->getFileRecord(path._original, &rec)) {
-            rec._path = path._original.toUtf8();
-            rec._etag = serverEntry.etag;
-            rec._fileId = serverEntry.fileId;
-            rec._modtime = serverEntry.modtime;
-            rec._type = item->_type;
-            rec._fileSize = serverEntry.size;
-            rec._remotePerm = serverEntry.remotePerm;
-            rec._isShared = serverEntry.remotePerm.hasPermission(RemotePermissions::IsShared) || serverEntry.sharedByMe;
-            rec._sharedByMe = serverEntry.sharedByMe;
-            rec._lastShareStateFetchedTimestamp = QDateTime::currentMSecsSinceEpoch();
-            rec._checksumHeader = serverEntry.checksumHeader;
-            const auto result = _discoveryData->_statedb->setFileRecord(rec);
-            if (!result) {
-                qCWarning(lcDisco) << "Error when setting the file record to the database" << rec._path << result.error();
-            }
+        if (!_discoveryData->_statedb->getFileRecord(path._original, &rec)) {
+            dbError();
+            return false;
         }
-        return;
+        rec._path = path._original.toUtf8();
+        rec._etag = serverEntry.etag;
+        rec._fileId = serverEntry.fileId;
+        rec._modtime = serverEntry.modtime;
+        rec._type = item->_type;
+        rec._fileSize = serverEntry.size;
+        rec._remotePerm = serverEntry.remotePerm;
+        rec._isShared = serverEntry.remotePerm.hasPermission(RemotePermissions::IsShared) || serverEntry.sharedByMe;
+        rec._sharedByMe = serverEntry.sharedByMe;
+        rec._lastShareStateFetchedTimestamp = QDateTime::currentMSecsSinceEpoch();
+        rec._checksumHeader = serverEntry.checksumHeader;
+        const auto result = _discoveryData->_statedb->setFileRecord(rec);
+        if (!result) {
+            Q_EMIT _discoveryData->fatalError(
+                tr("Error writing metadata for %1 to the sync journal: %2").arg(rec.path(), result.error()),
+                ErrorCategory::GenericError);
+            return false;
+        }
+        return true;
     }
 
     if (!up._valid || up._contentChecksum != serverEntry.checksumHeader) {
@@ -2046,6 +2054,7 @@ void ProcessDirectoryJob::processFileConflict(const SyncFileItemPtr &item, Proce
     // Rely on content hash comparisons to optimize away non-conflicts inside the job
     item->_instruction = CSYNC_INSTRUCTION_CONFLICT;
     item->_direction = SyncFileItem::None;
+    return true;
 }
 
 void ProcessDirectoryJob::processFileFinalize(
