@@ -286,7 +286,7 @@ private Q_SLOTS:
         remote.insert(siblingFile);
         const auto changedParentEtag = remote.find(parentPath)->etag;
         QVERIFY(changedParentEtag != parentBefore._etag);
-        const auto metadataSuffix = "/meta-data/" + remote.find(encryptedFolderPath)->numericFileId();
+        const QByteArray metadataSuffix = QByteArrayLiteral("/meta-data/") + remote.find(encryptedFolderPath)->numericFileId();
 
         int metadataRequests = 0;
         int opaqueDownloads = 0;
