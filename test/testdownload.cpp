@@ -50,15 +50,15 @@ class InterruptedDownloadReply final : public FakeGetReply
 {
 public:
     InterruptedDownloadReply(FileInfo &remote, QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QObject *parent,
-        const QByteArray &content, qsizetype start, qsizetype end, bool disconnect)
+        const QByteArray &content, qsizetype start, qsizetype end, bool disconnect, const QByteArray &etag = {})
         : FakeGetReply(remote, operation, request, parent, false)
         , _body(content.mid(start, end - start))
     {
-        QMetaObject::invokeMethod(this, [this, start, end, total = content.size(), disconnect] {
+        QMetaObject::invokeMethod(this, [this, start, end, total = content.size(), disconnect, etag] {
             if (!aborted && end > start) {
                 setHeader(QNetworkRequest::ContentLengthHeader, start == 0 ? total : total - start);
                 setAttribute(QNetworkRequest::HttpStatusCodeAttribute, start == 0 ? 200 : 206);
-                setRawHeader("ETag", fileInfo->etag);
+                setRawHeader("ETag", etag.isEmpty() ? fileInfo->etag : etag);
                 if (start != 0) {
                     setRawHeader("Content-Range", "bytes " + QByteArray::number(start) + '-' + QByteArray::number(end - 1) + '/' + QByteArray::number(total));
                 }
@@ -182,6 +182,94 @@ private Q_SLOTS:
         QVERIFY(fakeFolder.syncOnce()); // now this succeeds
         QCOMPARE(ranges, QByteArray("bytes=" + QByteArray::number(stopAfter) + "-"));
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
+    }
+
+    void testResumeRejectsChangedEtagBeforeDownloadingNewVersion()
+    {
+        QObject replyOwner;
+        FakeFolder fakeFolder{ FileInfo{} };
+        const auto path = u"changing-file"_s;
+        constexpr auto fileSize = qsizetype{ 256 };
+        constexpr auto prefixSize = qsizetype{ 17 };
+        const QByteArray originalContent(fileSize, 'A');
+        const QByteArray replacementContent(fileSize, 'B');
+        const auto replacementEtag = "resume-test-v2"_ba;
+        fakeFolder.remoteModifier().insert(path, fileSize, 'A');
+        const auto originalEtag = fakeFolder.remoteModifier().find(path)->etag;
+        QVERIFY(!originalEtag.isEmpty());
+        QVERIFY(originalEtag != replacementEtag);
+
+        QSignalSpy completed(&fakeFolder.syncEngine(), &SyncEngine::itemCompleted);
+        QList<QByteArray> requestedRanges;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation != QNetworkAccessManager::GetOperation || getFilePathFromUrl(request.url()) != path) {
+                return nullptr;
+            }
+            requestedRanges.append(request.rawHeader("Range"));
+            if (requestedRanges.size() == 1) {
+                auto *reply = new BrokenFakeGetReply(fakeFolder.remoteModifier(), operation, request, &replyOwner);
+                reply->fakeSize = prefixSize;
+                return reply;
+            }
+            if (requestedRanges.size() == 2) {
+                // The Range request sees a newer version than the preceding directory listing.
+                return new InterruptedDownloadReply(fakeFolder.remoteModifier(), operation, request, &replyOwner,
+                    replacementContent, prefixSize, fileSize, false, replacementEtag);
+            }
+            return nullptr;
+        });
+
+        QVERIFY(!fakeFolder.syncOnce());
+        QCOMPARE(requestedRanges, (QList<QByteArray>{ QByteArray() }));
+        const auto incompleteItem = getItem(completed, path);
+        QVERIFY(incompleteItem);
+        QCOMPARE(incompleteItem->_status, SyncFileItem::SoftError);
+        const auto partialInfo = fakeFolder.syncJournal().getDownloadInfo(path);
+        QVERIFY(partialInfo._valid);
+        QCOMPARE(partialInfo._etag, originalEtag);
+        const QDir localDirectory(fakeFolder.localPath());
+        const auto localPath = localDirectory.filePath(path);
+        const auto partialPath = localDirectory.filePath(partialInfo._tmpfile);
+        {
+            QFile partial(partialPath);
+            QVERIFY(partial.open(QIODevice::ReadOnly));
+            QCOMPARE(partial.readAll(), originalContent.first(prefixSize));
+        }
+        QVERIFY(!QFile::exists(localPath));
+
+        completed.clear();
+        QVERIFY(!fakeFolder.syncOnce());
+        QCOMPARE(requestedRanges, (QList<QByteArray>{ QByteArray(), "bytes=" + QByteArray::number(prefixSize) + '-' }));
+        QCOMPARE(completed.count(), 1);
+        const auto rejectedItem = getItem(completed, path);
+        QVERIFY(rejectedItem);
+        QCOMPARE(rejectedItem->_status, SyncFileItem::BlacklistedError);
+        QCOMPARE(rejectedItem->_errorString, u"We received a different E-Tag for resuming. Retrying next time."_s);
+        QCOMPARE(fakeFolder.remoteModifier().find(path)->etag, originalEtag);
+        const auto blacklistEntry = fakeFolder.syncJournal().errorBlacklistEntry(path);
+        QVERIFY(blacklistEntry.isValid());
+        QCOMPARE(blacklistEntry._lastTryEtag, originalEtag);
+        QVERIFY(blacklistEntry._ignoreDuration > 0);
+        const auto retainedInfo = fakeFolder.syncJournal().getDownloadInfo(path);
+        QVERIFY(retainedInfo._valid);
+        QCOMPARE(retainedInfo._etag, partialInfo._etag);
+        QCOMPARE(retainedInfo._tmpfile, partialInfo._tmpfile);
+        QCOMPARE(retainedInfo._errorCount, partialInfo._errorCount);
+        {
+            QFile partial(partialPath);
+            QVERIFY(partial.open(QIODevice::ReadOnly));
+            QCOMPARE(partial.readAll(), originalContent.first(prefixSize));
+        }
+        QVERIFY(!QFile::exists(localPath));
+
+        // Let discovery see the same new version that rejected the Range request.
+        fakeFolder.remoteModifier().setContents(path, 'B');
+        fakeFolder.remoteModifier().find(path)->etag = replacementEtag;
+        QVERIFY(fakeFolder.syncOnce());
+        QCOMPARE(requestedRanges, (QList<QByteArray>{ QByteArray(), "bytes=" + QByteArray::number(prefixSize) + '-', QByteArray() }));
+        QFile finalFile(localPath);
+        QVERIFY(finalFile.open(QIODevice::ReadOnly));
+        QCOMPARE(finalFile.readAll(), replacementContent);
     }
 
     void testRetryAfterRemoteHostClosed_data()
