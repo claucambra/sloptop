@@ -94,7 +94,13 @@ SqlDatabase::CheckDbResult SqlDatabase::checkDb()
         return CheckDbResult::CantExec;
     }
 
-    quick_check.next();
+    const auto checkRow = quick_check.next();
+    if (!checkRow.ok || !checkRow.hasData) {
+        _errId = quick_check.errorId();
+        _error = checkRow.ok ? QStringLiteral("quick_check did not return a result") : quick_check.error();
+        return CheckDbResult::CantExec;
+    }
+
     QString result = quick_check.stringValue(0);
     if (result != QLatin1String("ok")) {
         qCWarning(lcSql) << "quick_check returned failure:" << result;
@@ -133,6 +139,14 @@ bool SqlDatabase::openOrCreateReadWrite(const QString &filename)
                 close();
                 return false;
             }
+        }
+
+        // Extended SQLite result codes have the primary code in their low byte.
+        const auto primaryError = _errId & 0xff;
+        if (checkResult != CheckDbResult::NotOk && primaryError != SQLITE_CORRUPT && primaryError != SQLITE_NOTADB) {
+            qCWarning(lcSql) << "Unable to check consistency, keeping existing database" << filename << _errId << _error;
+            close();
+            return false;
         }
 
         qCCritical(lcSql) << "Consistency check failed, removing broken db" << filename;
