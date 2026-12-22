@@ -2525,7 +2525,8 @@ DiscoverySingleDirectoryJob *ProcessDirectoryJob::startAsyncServerQuery()
     _discoveryData->_currentlyActiveJobs++;
     _pendingAsyncJobs++;
     connect(serverJob, &DiscoverySingleDirectoryJob::finished, this, [this, serverJob](const auto &results) {
-        if (_dirItem) {
+        const auto encryptedMetadataFetchFailed = serverJob->encryptedMetadataFetchFailed();
+        if (_dirItem && !encryptedMetadataFetchFailed) {
             if (_dirItem->isEncrypted()) {
                 _dirItem->_isFileDropDetected = serverJob->isFileDropDetected();
 
@@ -2558,16 +2559,16 @@ DiscoverySingleDirectoryJob *ProcessDirectoryJob::startAsyncServerQuery()
                 this->process();
             }
         } else {
-            auto code = results.error().code;
+            const auto code = results.error().code;
             qCWarning(lcDisco) << "Server error in directory" << _currentFolder._server << code;
-            if (_dirItem && code >= 403) {
+            if (_dirItem && (code >= 403 || encryptedMetadataFetchFailed)) {
                 // In case of an HTTP error, we ignore that directory
                 // 403 Forbidden can be sent by the server if the file firewall is active.
                 // A file or directory should be ignored and sync must continue. See #3490
                 // Similarly, the server might return 404 or 50x in case of bugs. #7199 #7586
                 _dirItem->_instruction = CSYNC_INSTRUCTION_IGNORE;
                 _dirItem->_errorString = results.error().message;
-                if (code == 503) {
+                if (code == 503 || encryptedMetadataFetchFailed) {
                     // The subtree may become available again without changing its parent's ETag.
                     // Report a soft error so propagation does not commit that ETag.
                     _dirItem->_status = SyncFileItem::SoftError;
