@@ -8,6 +8,8 @@
  * any purpose.
  */
 
+#include <QDir>
+#include <QFile>
 #include <QtTest>
 #include "syncenginetestutils.h"
 #include <syncengine.h>
@@ -197,6 +199,73 @@ private Q_SLOTS:
         cleanup();
 
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
+    }
+
+    void testUploadRetriesAfterRemoteQuotaError()
+    {
+        QObject replyOwner;
+        FakeFolder fakeFolder{ FileInfo{} };
+        const auto path = QStringLiteral("quota-blocked.txt");
+        const QByteArray content(64, 'Q');
+        fakeFolder.localModifier().insert(path, content.size(), 'Q');
+        fakeFolder.localModifier().setModTime(path, QDateTime::currentDateTimeUtc().addDays(-1));
+        const auto localPath = QDir(fakeFolder.localPath()).filePath(path);
+        const auto readLocalFile = [&localPath]() {
+            QFile file(localPath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(readLocalFile(), content);
+
+        bool quotaExhausted = true;
+        QList<QByteArray> putBodies;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *outgoingData) -> QNetworkReply * {
+            if (operation != QNetworkAccessManager::PutOperation || getFilePathFromUrl(request.url()) != path) {
+                return nullptr;
+            }
+            // Observe the request without consuming the bytes read by the fake server.
+            putBodies.append(outgoingData ? outgoingData->peek(content.size()) : QByteArray());
+            if (quotaExhausted) {
+                return new FakeErrorReply(operation, request, &replyOwner, 507);
+            }
+            return nullptr;
+        });
+
+        ItemCompletedSpy completed(fakeFolder);
+        QVERIFY(!fakeFolder.syncOnce());
+        QCOMPARE(putBodies, (QList<QByteArray>{ content }));
+        const auto rejectedItem = completed.findItem(path);
+        QVERIFY(rejectedItem);
+        QCOMPARE(rejectedItem->_status, SyncFileItem::DetailError);
+        QCOMPARE(rejectedItem->_httpErrorCode, 507);
+        QCOMPARE(readLocalFile(), content);
+        QVERIFY(!fakeFolder.remoteModifier().find(path));
+        auto quotaError = fakeFolder.syncJournal().errorBlacklistEntry(path);
+        QVERIFY(quotaError.isValid());
+        QCOMPARE(quotaError._errorCategory, SyncJournalErrorBlacklistRecord::InsufficientRemoteStorage);
+        QCOMPARE(quotaError._retryCount, 1);
+        QVERIFY(quotaError._ignoreDuration > 0);
+
+        // Space is available again. Let the existing backoff elapse without changing the file.
+        quotaExhausted = false;
+        quotaError._lastTryTime -= quotaError._ignoreDuration + 1;
+        fakeFolder.syncJournal().setErrorBlacklistEntry(quotaError);
+        completed.clear();
+
+        QVERIFY(fakeFolder.syncOnce());
+        QCOMPARE(putBodies, (QList<QByteArray>{ content, content }));
+        const auto uploadedItem = completed.findItem(path);
+        QVERIFY(uploadedItem);
+        QCOMPARE(uploadedItem->_status, SyncFileItem::Success);
+        const auto *remoteFile = fakeFolder.remoteModifier().find(path);
+        QVERIFY(remoteFile);
+        QCOMPARE(remoteFile->size, content.size());
+        QCOMPARE(remoteFile->contentChar, content.at(0));
+        QCOMPARE(readLocalFile(), content);
+        SyncJournalFileRecord uploadedRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &uploadedRecord));
+        QVERIFY(uploadedRecord.isValid());
+        QCOMPARE(uploadedRecord._etag, remoteFile->etag);
+        QVERIFY(!fakeFolder.syncJournal().errorBlacklistEntry(path).isValid());
     }
 };
 
