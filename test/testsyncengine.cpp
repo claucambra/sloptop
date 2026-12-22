@@ -451,6 +451,84 @@ private Q_SLOTS:
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
     }
 
+    void testEmlMetadataWriteFailureIsReported()
+    {
+        const auto path = u"message.eml"_s;
+        const auto siblingPath = u"note.txt"_s;
+        int emlPuts = 0;
+        FakeFolder folder{FileInfo{}};
+        folder.localModifier().insert(path, 64, 'A');
+        QVERIFY(folder.syncOnce());
+
+        SyncJournalFileRecord original;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &original));
+        QVERIFY(original.isValid());
+        QVERIFY(!original._checksumHeader.isEmpty());
+        QVERIFY(original._modtime > 120);
+        const auto changedTime = original._modtime - 120;
+        folder.localModifier().setModTime(path, Utility::qDateTimeFromTime_t(changedTime));
+        QCOMPARE(FileSystem::getModTime(folder.localPath() + path), changedTime);
+
+        folder.syncJournal().close();
+        {
+            SqlDatabase database;
+            QVERIFY(database.openOrCreateReadWrite(folder.syncJournal().databaseFilePath()));
+            SqlQuery rejectMetadata(
+                "CREATE TRIGGER reject_eml_mtime BEFORE UPDATE OF modtime ON metadata "
+                "WHEN CAST(OLD.path AS TEXT) = 'message.eml' AND NEW.modtime != OLD.modtime "
+                "BEGIN SELECT RAISE(ABORT, 'fixture rejects local EML mtime'); END",
+                database);
+            QVERIFY2(rejectMetadata.exec(), qPrintable(rejectMetadata.error()));
+        }
+
+        folder.localModifier().insert(siblingPath, 16, 'B');
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation == QNetworkAccessManager::PutOperation && getFilePathFromUrl(request.url()) == path) {
+                ++emlPuts;
+            }
+            return nullptr;
+        });
+
+        ItemCompletedSpy completed(folder);
+        QVERIFY(!folder.syncOnce());
+        QCOMPARE(emlPuts, 0);
+        QVERIFY(itemDidCompleteSuccessfully(completed, siblingPath));
+        int emlErrors = 0;
+        for (const auto &arguments : completed) {
+            const auto item = arguments.at(0).value<SyncFileItemPtr>();
+            if (item && item->destination() == path && item->_status == SyncFileItem::NormalError) {
+                ++emlErrors;
+            }
+        }
+        QCOMPARE(emlErrors, 1);
+        const auto failed = completed.findItem(path);
+        QCOMPARE(failed->_instruction, CSYNC_INSTRUCTION_UPDATE_METADATA);
+        QCOMPARE(failed->_direction, SyncFileItem::Up);
+        QCOMPARE(failed->_status, SyncFileItem::NormalError);
+        QVERIFY(!failed->_errorString.isEmpty());
+
+        SyncJournalFileRecord record;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &record));
+        QVERIFY(record.isValid());
+        QCOMPARE(record._modtime, original._modtime);
+        QCOMPARE(record._checksumHeader, original._checksumHeader);
+
+        folder.syncJournal().close();
+        {
+            SqlDatabase database;
+            QVERIFY(database.openOrCreateReadWrite(folder.syncJournal().databaseFilePath()));
+            SqlQuery allowMetadata("DROP TRIGGER reject_eml_mtime", database);
+            QVERIFY2(allowMetadata.exec(), qPrintable(allowMetadata.error()));
+        }
+
+        QVERIFY(folder.syncOnce());
+        QCOMPARE(emlPuts, 0);
+        QVERIFY(folder.syncJournal().getFileRecord(path, &record));
+        QVERIFY(record.isValid());
+        QCOMPARE(record._modtime, changedTime);
+        QCOMPARE(record._checksumHeader, original._checksumHeader);
+    }
+
     void testSelectiveSyncBug() {
         // issue owncloud/enterprise#1965: files from selective-sync ignored
         // folders are uploaded anyway is some circumstances.
