@@ -23,6 +23,19 @@ using namespace Qt::StringLiterals;
 namespace
 {
 
+class TruncatedFolderListingReply : public FakePropfindReply
+{
+public:
+    TruncatedFolderListingReply(FileInfo &remote, QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QObject *parent)
+        : FakePropfindReply(remote, operation, request, parent)
+    {
+        // Leave all DAV responses intact, but omit the closing multistatus tag.
+        const auto closingTag = payload.lastIndexOf("</d:multistatus>");
+        QVERIFY(closingTag >= 0);
+        payload.truncate(closingTag);
+    }
+};
+
 class ApprovingSslErrorHandler : public AbstractSslErrorHandler
 {
 public:
@@ -253,35 +266,70 @@ private Q_SLOTS:
 
         const auto account = fakeFolder.account();
 
-        QEventLoop localEventLoop;
-        auto lsPropPromise = QPromise<OCC::PlaceholderCreateInfo>{};
-        auto lsPropFuture = lsPropPromise.future();
-        auto lsPropFutureWatcher = QFutureWatcher<OCC::PlaceholderCreateInfo>{};
-        lsPropFutureWatcher.setFuture(lsPropFuture);
-
-        QList<QString> receivedPaths;
-
-        QObject::connect(&lsPropFutureWatcher, &QFutureWatcher<QStringList>::finished,
-                            &localEventLoop, [&localEventLoop] () {
-                                qInfo() << "ls prop finished";
-                                localEventLoop.quit();
-                            });
-
-        QObject::connect(&lsPropFutureWatcher, &QFutureWatcher<QStringList>::resultReadyAt,
-                            &localEventLoop, [&receivedPaths, &lsPropFutureWatcher] (int resultIndex) {
-                                qInfo() << "ls prop result at index" << resultIndex;
-                                const auto &newResultEntries = lsPropFutureWatcher.resultAt(resultIndex);
-                                receivedPaths.append(newResultEntries.fullPath);
-                            });
-
+        const auto listingPromise = QSharedPointer<QPromise<QList<PlaceholderCreateInfo>>>::create();
+        const auto listing = listingPromise->future();
         fakeFolder.syncJournal().clearFileTable(); // pretend we only need to fetch placeholders
 
-        account->listRemoteFolder(&lsPropPromise, remotePath, subPath, &fakeFolder.syncJournal());
-        localEventLoop.exec();
+        account->listRemoteFolder(listingPromise, remotePath, subPath, &fakeFolder.syncJournal());
+        QTRY_VERIFY(listing.isFinished());
+        QCOMPARE(listing.resultCount(), 1);
 
+        QStringList receivedPaths;
+        const auto entries = listing.result();
+        for (const auto &entry : entries) {
+            receivedPaths.append(entry.fullPath);
+        }
         receivedPaths.sort();
         expectedPaths.sort();
         QCOMPARE_EQ(receivedPaths, expectedPaths);
+    }
+
+    void testAccount_listRemoteFolderCompleteness_data()
+    {
+        QTest::addColumn<bool>("includeChild");
+        QTest::addColumn<int>("error");
+        QTest::newRow("genuinely empty") << false << 0;
+        QTest::newRow("one child") << true << 0;
+        QTest::newRow("service unavailable") << true << 503;
+        QTest::newRow("truncated after child response") << true << 207;
+    }
+
+    void testAccount_listRemoteFolderCompleteness()
+    {
+        QFETCH(bool, includeChild);
+        QFETCH(int, error);
+        FakeFolder folder{FileInfo{}};
+        auto &remote = folder.remoteModifier();
+        remote.mkdir(u"folder"_s);
+        if (includeChild) {
+            remote.insert(u"folder/child"_s);
+        }
+
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray() != "PROPFIND") {
+                return nullptr;
+            }
+            if (error == 503) {
+                return new FakeErrorReply(operation, request, this, error);
+            }
+            if (error == 207) {
+                return new TruncatedFolderListingReply(remote, operation, request, this);
+            }
+            return nullptr;
+        });
+
+        const auto listingPromise = QSharedPointer<QPromise<QList<PlaceholderCreateInfo>>>::create();
+        const auto listing = listingPromise->future();
+        folder.account()->listRemoteFolder(listingPromise, u"/"_s, u"folder"_s, &folder.syncJournal());
+        QTRY_VERIFY(listing.isFinished());
+        QCOMPARE(listing.resultCount(), error == 0 ? 1 : 0);
+        if (error == 0) {
+            const auto entries = listing.result();
+            QCOMPARE(entries.size(), includeChild ? 1 : 0);
+            if (includeChild) {
+                QCOMPARE(entries.constFirst().fullPath, u"folder/child"_s);
+            }
+        }
     }
 };
 
