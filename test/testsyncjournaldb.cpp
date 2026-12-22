@@ -16,6 +16,7 @@
 #include "common/syncjournaldb.h"
 #include "common/syncjournalfilerecord.h"
 #include "logger.h"
+#include "syncenginetestutils.h"
 
 using namespace OCC;
 using namespace Qt::StringLiterals;
@@ -857,9 +858,80 @@ private Q_SLOTS:
         QCOMPARE(*pinStates.rawForPath("orphan"_ba), PinState::Inherited);
     }
 
+    void testSyncFailsWhenFinalJournalCommitRollsBack()
+    {
+        FakeFolder folder{FileInfo{}};
+        const auto directoryPath = u"folder"_s;
+        folder.remoteModifier().mkdir(directoryPath);
+        QVERIFY(folder.syncOnce());
+
+        auto &journal = folder.syncJournal();
+        SyncJournalFileRecord record;
+        QVERIFY(journal.getFileRecord(directoryPath, &record));
+        QVERIFY(record.isValid());
+        const auto previousEtag = record._etag;
+        const auto *const updatedRemote = folder.remoteModifier().find(directoryPath, FileInfo::Invalidate);
+        QVERIFY(updatedRemote);
+        const auto updatedEtag = updatedRemote->etag;
+        QVERIFY(updatedEtag != previousEtag);
+
+        auto &engine = folder.syncEngine();
+        struct JournalProbe
+        {
+            int metadataWrites = 0;
+            int commitAttempts = 0;
+        } probe;
+        const auto hookConnection = connect(&engine, &SyncEngine::started, this, [&] {
+            // An ETag-only directory change does not run a file transfer.
+            // Install after the preliminary commits to reject the propagation phase's final commit.
+            auto *const connection = journal._db.sqliteDb();
+            sqlite3_update_hook(connection,
+                [](void *context, int, const char *, const char *table, sqlite3_int64) {
+                    if (qstrcmp(table, "metadata") == 0) {
+                        ++static_cast<JournalProbe *>(context)->metadataWrites;
+                    }
+                },
+                &probe);
+            sqlite3_commit_hook(connection,
+                [](void *context) {
+                    ++static_cast<JournalProbe *>(context)->commitAttempts;
+                    return 1;
+                },
+                &probe);
+        });
+
+        int genericErrors = 0;
+        connect(&engine, &SyncEngine::syncError, this, [&](const QString &message, ErrorCategory category) {
+            if (!message.isEmpty() && category == ErrorCategory::GenericError) {
+                ++genericErrors;
+            }
+        });
+
+        const auto completed = folder.syncOnce();
+        disconnect(hookConnection);
+        if (auto *const connection = journal._db.sqliteDb()) {
+            sqlite3_commit_hook(connection, nullptr, nullptr);
+            sqlite3_update_hook(connection, nullptr, nullptr);
+        }
+
+        QCOMPARE(probe.metadataWrites, 1);
+        QCOMPARE(probe.commitAttempts, 1);
+        QVERIFY(!completed);
+        QCOMPARE(genericErrors, 1);
+        QVERIFY(journal.getFileRecord(directoryPath, &record));
+        QVERIFY(record.isValid());
+        QCOMPARE(record._etag, previousEtag);
+
+        QVERIFY(folder.syncOnce());
+        QVERIFY(journal.getFileRecord(directoryPath, &record));
+        QVERIFY(record.isValid());
+        QCOMPARE(record._etag, updatedEtag);
+        QCOMPARE(genericErrors, 1);
+    }
+
 private:
     SyncJournalDb _db;
 };
 
-QTEST_APPLESS_MAIN(TestSyncJournalDB)
+QTEST_GUILESS_MAIN(TestSyncJournalDB)
 #include "testsyncjournaldb.moc"
