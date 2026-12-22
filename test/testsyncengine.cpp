@@ -2388,6 +2388,104 @@ private Q_SLOTS:
         QCOMPARE(fileThirdSync->lastModified.toSecsSinceEpoch(), CURRENT_MTIME);
     }
 
+    void testRemoteMtimeMetadataWriteFailureIsReported()
+    {
+        FakeFolder folder{FileInfo{}};
+        const auto path = u"A/report.txt"_s;
+        const QByteArray originalBytes(64, 'A');
+        folder.remoteModifier().mkdir(u"A"_s);
+        folder.remoteModifier().insert(path, originalBytes.size(), 'A');
+        QVERIFY(folder.syncOnce());
+
+        const auto localPath = folder.localPath() + path;
+        const auto readLocalFile = [&localPath]() {
+            QFile file(localPath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(readLocalFile(), originalBytes);
+        SyncJournalFileRecord original;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &original));
+        QVERIFY(original.isValid());
+        QVERIFY(original._modtime > 120);
+        QVERIFY(!original._etag.isEmpty());
+
+        const auto originalDirectoryEtag = folder.remoteModifier().find(u"A"_s)->etag;
+        const auto newMtime = original._modtime - 120;
+        folder.remoteModifier().setModTime(path, Utility::qDateTimeFromTime_t(newMtime));
+        // Keep only the child ETag unchanged so discovery lists the parent and sees the new mtime.
+        folder.remoteModifier().find(path)->etag = original._etag;
+        QVERIFY(folder.remoteModifier().find(u"A"_s)->etag != originalDirectoryEtag);
+
+        folder.syncJournal().close();
+        {
+            SqlDatabase database;
+            QVERIFY(database.openOrCreateReadWrite(folder.syncJournal().databaseFilePath()));
+            SqlQuery rejectMetadata(
+                "CREATE TRIGGER reject_report_metadata BEFORE INSERT ON metadata "
+                "WHEN CAST(NEW.path AS TEXT) = 'A/report.txt' "
+                "BEGIN SELECT RAISE(ABORT, 'fixture rejects report metadata'); END",
+                database);
+            QVERIFY2(rejectMetadata.exec(), qPrintable(rejectMetadata.error()));
+        }
+
+        int targetTransfers = 0;
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if ((operation == QNetworkAccessManager::GetOperation || operation == QNetworkAccessManager::PutOperation)
+                && getFilePathFromUrl(request.url()) == path) {
+                ++targetTransfers;
+            }
+            return nullptr;
+        });
+
+        int metadataDiscoveries = 0;
+        const auto &engine = folder.syncEngine();
+        connect(&engine, &SyncEngine::itemDiscovered, this, [&](const SyncFileItemPtr &item) {
+            if (item->destination() == path && item->_instruction == CSYNC_INSTRUCTION_UPDATE_METADATA && item->_direction == SyncFileItem::Down) {
+                ++metadataDiscoveries;
+            }
+        });
+        bool targetQueuedForPropagation = false;
+        connect(&engine, &SyncEngine::aboutToPropagate, this, [&](const SyncFileItemVector &items) {
+            targetQueuedForPropagation = std::any_of(items.cbegin(), items.cend(), [&path](const SyncFileItemPtr &item) {
+                return item->destination() == path;
+            });
+        });
+        int itemCompletions = 0;
+        ErrorCategory completionCategory = ErrorCategory::NoError;
+        SyncFileItemPtr completedItem;
+        connect(&engine, &SyncEngine::itemCompleted, this, [&](const SyncFileItemPtr &item, ErrorCategory category) {
+            if (item->destination() == path) {
+                ++itemCompletions;
+                completionCategory = category;
+                completedItem = item;
+            }
+        });
+
+        QSignalSpy finished(&engine, &SyncEngine::finished);
+        QVERIFY(!folder.syncOnce());
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.first().first().toBool(), false);
+        QCOMPARE(metadataDiscoveries, 1);
+        QVERIFY(!targetQueuedForPropagation);
+        QCOMPARE(targetTransfers, 0);
+        QCOMPARE(itemCompletions, 1);
+        QVERIFY(completedItem);
+        QCOMPARE(completedItem->_direction, SyncFileItem::Down);
+        QCOMPARE(completedItem->_instruction, CSYNC_INSTRUCTION_ERROR);
+        QCOMPARE(completedItem->_status, SyncFileItem::NormalError);
+        QCOMPARE(completionCategory, ErrorCategory::GenericError);
+        QCOMPARE(completedItem->_errorString, u"Could not set file record to local DB: A/report.txt"_s);
+
+        QCOMPARE(FileSystem::getModTime(localPath), newMtime);
+        QCOMPARE(readLocalFile(), originalBytes);
+        SyncJournalFileRecord retained;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &retained));
+        QVERIFY(retained.isValid());
+        QCOMPARE(retained._modtime, original._modtime);
+        QCOMPARE(retained._etag, original._etag);
+        QCOMPARE(retained._fileSize, original._fileSize);
+    }
+
     void testFolderRemovalWithCaseClash_data()
     {
         QTest::addColumn<bool>("moveToTrashEnabled");
