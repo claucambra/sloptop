@@ -460,22 +460,27 @@ User::User(AccountStatePtr &account, const bool &isCurrent, QObject *parent)
         }
     });
     connect(folderMan, &FolderMan::folderListChanged, this, [this](const Folder::Map &folderMap) {
-        ActivityList removedFolderNotifications;
+        ActivityList removedFolderActivities;
         for (const auto &activity : _activityModel->activityList()) {
             // Classic oversized-folder notifications always offer whitelisting first.
-            if (activity._type != Activity::NotificationType || activity._folder.isEmpty()
-                || activity._links.isEmpty() || activity._links.first()._verb != ActivityLink::WhitelistFolderVerb) {
+            const bool isOversizedFolderNotification = activity._type == Activity::NotificationType
+                && !activity._links.isEmpty() && activity._links.first()._verb == ActivityLink::WhitelistFolderVerb;
+            const bool isClassicSyncConflict = activity._type == Activity::SyncFileItemType
+                && activity._syncFileItemStatus == SyncFileItem::Conflict;
+            if (activity._folder.isEmpty() || (!isOversizedFolderNotification && !isClassicSyncConflict)) {
                 continue;
             }
 
             const auto folder = folderMap.value(activity._folder);
             if (!folder || folder->accountState() != _account.data()) {
-                removedFolderNotifications.append(activity);
-                // A new sync connection at the same path may generate this ID again.
-                _notifiedNotifications.remove(activity._id);
+                removedFolderActivities.append(activity);
+                if (isOversizedFolderNotification) {
+                    // A new sync connection at the same path may generate this ID again.
+                    _notifiedNotifications.remove(activity._id);
+                }
             }
         }
-        _activityModel->removeActivitiesFromActivityList(removedFolderNotifications);
+        _activityModel->removeActivitiesFromActivityList(removedFolderActivities);
         updateSyncStatus();
         refreshAccountAlert();
     });
