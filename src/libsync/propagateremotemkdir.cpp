@@ -173,7 +173,11 @@ void PropagateRemoteMkdir::finalizeMkColJob(QNetworkReply::NetworkError err, con
     connect(propfindJob, &PropfindJob::finishedWithError, this, [this] (QNetworkReply *reply) {
         const auto err = reply ? reply->error() : QNetworkReply::NetworkError::UnknownNetworkError;
         propagator()->_activeJobList.removeOne(this);
-        done(SyncFileItem::NormalError, {}, errorCategoryFromNetworkError(err));
+        const auto httpStatus = reply ? reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() : 0;
+        _item->_errorString = httpStatus > 0
+            ? tr("Could not retrieve metadata for remote folder %1 (HTTP %2).").arg(_item->_file).arg(httpStatus)
+            : tr("Could not retrieve metadata for remote folder %1.").arg(_item->_file);
+        done(SyncFileItem::NormalError, _item->_errorString, errorCategoryFromNetworkError(err));
     });
     propfindJob->start();
 }
