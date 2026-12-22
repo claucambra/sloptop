@@ -25,6 +25,12 @@
 #include <string_view>
 #include <vector>
 
+#ifndef Q_OS_WIN
+#include <cerrno>
+#include <cstdio>
+#include <sys/stat.h>
+#endif
+
 #ifdef Q_OS_WIN
 #include <securitybaseapi.h>
 #include <aclapi.h>
@@ -839,25 +845,49 @@ FileSystem::FilePermissionsRestore::~FilePermissionsRestore()
 bool FileSystem::uncheckedRenameReplace(const QString &originFileName, const QString &destinationFileName, QString *errorString)
 {
 #ifndef Q_OS_WIN
-    bool success = false;
-    QFile orig(originFileName);
-    // We want a rename that also overwrites.  QFile::rename does not overwrite.
-    // Qt 5.1 has QSaveFile::renameOverwrite we could use.
-    // ### FIXME
-    success = true;
-    bool destExists = fileExists(destinationFileName);
-    if (destExists && !QFile::remove(destinationFileName)) {
-        *errorString = orig.errorString();
-        qCWarning(lcFileSystem) << "Target file could not be removed.";
-        success = false;
-    }
-    if (success) {
-        success = orig.rename(destinationFileName);
-    }
-    if (!success) {
-        *errorString = orig.errorString();
-        qCWarning(lcFileSystem) << "Renaming temp file to final failed: " << *errorString;
-        return false;
+    if (fileExists(destinationFileName)) {
+        // Replacing the existing name must be a single filesystem operation. Removing
+        // it first would lose the original if the staged file cannot be installed.
+        const auto originPath = QFile::encodeName(originFileName);
+        const auto destinationPath = QFile::encodeName(destinationFileName);
+        if (originPath.contains('\0') || destinationPath.contains('\0')) {
+            *errorString = QCoreApplication::translate("FileSystem", "Invalid file name");
+            return false;
+        }
+        struct stat destinationInfo {};
+        if (::lstat(destinationPath.constData(), &destinationInfo) != 0) {
+            const auto statError = errno;
+            *errorString = qt_error_string(statError);
+            return false;
+        }
+        if (S_ISDIR(destinationInfo.st_mode)) {
+            *errorString = qt_error_string(EISDIR);
+            return false;
+        }
+        struct stat originInfo {};
+        if (::lstat(originPath.constData(), &originInfo) != 0) {
+            const auto statError = errno;
+            *errorString = qt_error_string(statError);
+            return false;
+        }
+        // POSIX reports success without removing the source when both paths name the same inode.
+        if (originInfo.st_dev == destinationInfo.st_dev && originInfo.st_ino == destinationInfo.st_ino) {
+            *errorString = qt_error_string(EINVAL);
+            return false;
+        }
+        if (::rename(originPath.constData(), destinationPath.constData()) != 0) {
+            const auto renameError = errno;
+            *errorString = qt_error_string(renameError);
+            qCWarning(lcFileSystem) << "Renaming temp file to final failed: " << *errorString;
+            return false;
+        }
+    } else {
+        QFile origin(originFileName);
+        if (!origin.rename(destinationFileName)) {
+            *errorString = origin.errorString();
+            qCWarning(lcFileSystem) << "Renaming temp file to final failed: " << *errorString;
+            return false;
+        }
     }
 #else //Q_OS_WIN
     const auto originFileInfo = QFileInfo{originFileName};
