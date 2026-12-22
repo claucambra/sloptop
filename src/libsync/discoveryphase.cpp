@@ -751,8 +751,14 @@ void DiscoverySingleDirectoryJob::metadataReceived(const QJsonDocument &json, in
 
 void DiscoverySingleDirectoryJob::metadataError(const QByteArray &fileId, int httpReturnCode)
 {
-    qCWarning(lcDiscovery) << "E2EE Metadata job error. Trying to proceed without it." << fileId << httpReturnCode;
-    Q_EMIT finished(_results);
+    if (httpReturnCode == 404) {
+        // A newly encrypted folder may not have metadata yet.
+        Q_EMIT finished(_results);
+    } else {
+        qCWarning(lcDiscovery) << "Encrypted metadata request failed; deferring directory discovery." << fileId << httpReturnCode;
+        _encryptedMetadataFetchFailed = true;
+        Q_EMIT finished(HttpError{httpReturnCode, tr("Could not fetch encrypted folder metadata.")});
+    }
     deleteLater();
 }
 }
