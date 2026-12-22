@@ -370,6 +370,133 @@ private Q_SLOTS:
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
     }
 
+    void testRemoteDeletionPreservesLateLocalEdit_data()
+    {
+        QTest::addColumn<bool>("editAfterDiscovery");
+        QTest::newRow("unchanged-file") << false;
+        QTest::newRow("edited-file") << true;
+    }
+
+    void testRemoteDeletionPreservesLateLocalEdit()
+    {
+        QFETCH(bool, editAfterDiscovery);
+        const auto path = u"A/a1"_s;
+        FakeFolder folder{FileInfo::A12_B12_C12_S12()};
+        const auto localPath = folder.localPath() + path;
+        QFile localFile(localPath);
+        QVERIFY(localFile.open(QIODevice::ReadOnly));
+        const auto originalBytes = localFile.readAll();
+        localFile.close();
+        QVERIFY(!originalBytes.isEmpty());
+
+        SyncJournalFileRecord originalRecord;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &originalRecord));
+        QVERIFY(originalRecord.isValid());
+        QVERIFY(originalRecord._fileSize > 0);
+        folder.remoteModifier().remove(path);
+
+        int removePlans = 0;
+        const auto lateEdit = connect(&folder.syncEngine(), &SyncEngine::aboutToPropagate, this, [&](SyncFileItemVector &items) {
+            for (const auto &item : items) {
+                if (item->_file != path) {
+                    continue;
+                }
+                QCOMPARE(item->_instruction, CSYNC_INSTRUCTION_REMOVE);
+                QCOMPARE(item->_direction, SyncFileItem::Down);
+                QVERIFY(item->_checkLocalFileBeforeRemoval);
+                ++removePlans;
+                if (editAfterDiscovery) {
+                    folder.localModifier().appendByte(path);
+                }
+            }
+        });
+
+        ItemCompletedSpy completed(folder);
+        QCOMPARE(folder.syncOnce(), !editAfterDiscovery);
+        disconnect(lateEdit);
+        QCOMPARE(removePlans, 1);
+        const auto item = completed.findItem(path);
+        QVERIFY(item);
+        QCOMPARE(item->_status, editAfterDiscovery ? SyncFileItem::SoftError : SyncFileItem::Success);
+        SyncJournalFileRecord record;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &record));
+        QCOMPARE(record.isValid(), editAfterDiscovery);
+        QCOMPARE(QFileInfo::exists(localPath), editAfterDiscovery);
+        if (editAfterDiscovery) {
+            QCOMPARE(record._fileId, originalRecord._fileId);
+            QCOMPARE(record._fileSize, originalRecord._fileSize);
+            QVERIFY(localFile.open(QIODevice::ReadOnly));
+            QCOMPARE(localFile.readAll(), originalBytes + originalBytes.first(1));
+            localFile.close();
+            QCOMPARE(folder.syncEngine().isAnotherSyncNeeded(), ImmediateFollowUp);
+            QVERIFY(!folder.remoteModifier().find(path));
+
+            QVERIFY(folder.syncOnce());
+            QCOMPARE(folder.currentLocalState(), folder.currentRemoteState());
+            QVERIFY(folder.remoteModifier().find(path));
+        }
+    }
+
+    void testReadAccessRevocationStillRemovesLocallyEditedFile()
+    {
+        const auto path = u"A/a1"_s;
+        int uploads = 0;
+        FakeFolder folder{FileInfo::A12_B12_C12_S12()};
+        SyncJournalFileRecord before;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &before));
+        QVERIFY(before.isValid());
+
+        auto &remote = folder.remoteModifier();
+        auto *const remoteItem = remote.findInvalidatingEtags(path);
+        QVERIFY(remoteItem);
+        QCOMPARE(remoteItem->fileId, before._fileId);
+        remoteItem->isShared = true;
+        remoteItem->downloadForbidden = true;
+        const auto originalRemoteContent = remoteItem->contentChar;
+
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation == QNetworkAccessManager::PutOperation && getFilePathFromUrl(request.url()) == path) {
+                ++uploads;
+            }
+            return nullptr;
+        });
+
+        int removePlans = 0;
+        const auto lateEdit = connect(&folder.syncEngine(), &SyncEngine::aboutToPropagate, this, [&](SyncFileItemVector &items) {
+            for (const auto &item : items) {
+                if (item->_file != path) {
+                    continue;
+                }
+                QCOMPARE(item->_instruction, CSYNC_INSTRUCTION_REMOVE);
+                QCOMPARE(item->_direction, SyncFileItem::Down);
+                QVERIFY(!item->_remotePerm.isNull());
+                QVERIFY(!item->_remotePerm.hasPermission(RemotePermissions::CanRead));
+                QVERIFY(!item->_checkLocalFileBeforeRemoval);
+                ++removePlans;
+                folder.localModifier().appendByte(path);
+            }
+        });
+
+        ItemCompletedSpy completed(folder);
+        QVERIFY(folder.syncOnce());
+        disconnect(lateEdit);
+        QCOMPARE(removePlans, 1);
+        QCOMPARE(uploads, 0);
+        const auto item = completed.findItem(path);
+        QVERIFY(item);
+        QCOMPARE(item->_status, SyncFileItem::Success);
+        QVERIFY(!QFileInfo::exists(folder.localPath() + path));
+
+        SyncJournalFileRecord after;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &after));
+        QVERIFY(!after.isValid());
+        const auto *const remoteAfter = remote.find(path);
+        QVERIFY(remoteAfter);
+        QCOMPARE(remoteAfter->fileId, before._fileId);
+        QCOMPARE(remoteAfter->size, before._fileSize);
+        QCOMPARE(remoteAfter->contentChar, originalRemoteContent);
+    }
+
     void testLocalFileReplacementFileId_data()
     {
         QTest::addColumn<bool>("syncWhileAbsent");
