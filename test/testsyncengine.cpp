@@ -14,6 +14,7 @@
 #include "syncenginetestutils.h"
 
 #include "caseclashconflictsolver.h"
+#include "common/ownsql.h"
 #include "configfile.h"
 #include "propagatorjobs.h"
 #include "syncengine.h"
@@ -1594,6 +1595,63 @@ private Q_SLOTS:
         QVERIFY(!fakeFolder.syncOnce());
         QCOMPARE(nPUT, 0);
         QCOMPARE(nPOST, 0);
+    }
+
+    void testRemoteMoveReportsMetadataFailureWhenLocalTargetDisappears()
+    {
+        const auto sourcePath = u"A/a1"_s;
+        const auto destinationPath = u"A/renamed"_s;
+        const auto secondLocalPath = u"A/renamed-again"_s;
+        int moveRequests = 0;
+        FakeFolder folder{FileInfo::A12_B12_C12_S12()};
+
+        SyncJournalFileRecord originalRecord;
+        QVERIFY(folder.syncJournal().getFileRecord(sourcePath, &originalRecord));
+        QVERIFY(originalRecord.isValid());
+        folder.syncJournal().close();
+        {
+            SqlDatabase database;
+            QVERIFY(database.openOrCreateReadWrite(folder.syncJournal().databaseFilePath()));
+            SqlQuery rejectDestinationWrite(
+                "CREATE TRIGGER reject_move_destination BEFORE INSERT ON metadata "
+                "WHEN CAST(NEW.path AS TEXT) = 'A/renamed' "
+                "BEGIN SELECT RAISE(ABORT, 'fixture rejects MOVE destination metadata'); END",
+                database);
+            QVERIFY2(rejectDestinationWrite.exec(), qPrintable(rejectDestinationWrite.error()));
+        }
+
+        folder.localModifier().rename(sourcePath, destinationPath);
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation == QNetworkAccessManager::CustomOperation
+                && request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray() == QByteArrayLiteral("MOVE")
+                && getFilePathFromUrl(request.url()) == sourcePath) {
+                ++moveRequests;
+                // The user moved the local file again while the original MOVE was in flight.
+                folder.localModifier().rename(destinationPath, secondLocalPath);
+            }
+            return nullptr;
+        });
+
+        ItemCompletedSpy completed(folder);
+        QVERIFY(!folder.syncOnce());
+        QCOMPARE(moveRequests, 1);
+        QVERIFY(folder.remoteModifier().find(destinationPath));
+        QVERIFY(!folder.remoteModifier().find(sourcePath));
+        QVERIFY(folder.currentLocalState().find(secondLocalPath));
+        QVERIFY(!folder.currentLocalState().find(destinationPath));
+
+        const auto item = completed.findItem(destinationPath);
+        QVERIFY(item);
+        QCOMPARE(item->_instruction, CSYNC_INSTRUCTION_RENAME);
+        QCOMPARE(item->_status, SyncFileItem::FatalError);
+        QVERIFY(item->_errorString.contains(u"fixture rejects MOVE destination metadata"_s));
+
+        SyncJournalFileRecord record;
+        QVERIFY(folder.syncJournal().getFileRecord(sourcePath, &record));
+        QVERIFY(record.isValid());
+        QCOMPARE(record._fileId, originalRecord._fileId);
+        QVERIFY(folder.syncJournal().getFileRecord(destinationPath, &record));
+        QVERIFY(!record.isValid());
     }
 
     void testRemoteMoveFailedInsufficientStorageLocalMoveRolledBack()
