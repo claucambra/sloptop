@@ -2564,13 +2564,14 @@ DiscoverySingleDirectoryJob *ProcessDirectoryJob::startAsyncServerQuery()
                 // In case of an HTTP error, we ignore that directory
                 // 403 Forbidden can be sent by the server if the file firewall is active.
                 // A file or directory should be ignored and sync must continue. See #3490
-                // The server usually replies with the custom "503 Storage not available"
-                // if some path is temporarily unavailable. But in some cases a standard 503
-                // is returned too. Thus we can't distinguish the two and will treat any
-                // 503 as request to ignore the folder. See #3113 #2884.
-                // Similarly, the server might also return 404 or 50x in case of bugs. #7199 #7586
+                // Similarly, the server might return 404 or 50x in case of bugs. #7199 #7586
                 _dirItem->_instruction = CSYNC_INSTRUCTION_IGNORE;
                 _dirItem->_errorString = results.error().message;
+                if (code == 503) {
+                    // The subtree may become available again without changing its parent's ETag.
+                    // Report a soft error so propagation does not commit that ETag.
+                    _dirItem->_status = SyncFileItem::SoftError;
+                }
                 Q_EMIT this->finished();
             } else {
                 qCWarning(lcDisco) << "Error:" << results.error().message;

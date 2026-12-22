@@ -10,6 +10,7 @@
 
 #include <QtTest>
 #include "syncenginetestutils.h"
+#include <common/syncjournalfilerecord.h>
 #include <syncengine.h>
 #include <localdiscoverytracker.h>
 
@@ -154,7 +155,7 @@ private Q_SLOTS:
 
         ItemCompletedSpy completeSpy(fakeFolder);
         QSignalSpy errorSpy(&fakeFolder.syncEngine(), &SyncEngine::syncError);
-        QCOMPARE(fakeFolder.syncOnce(), syncSucceeds);
+        QCOMPARE(fakeFolder.syncOnce(), syncSucceeds && errorKind != 503);
 
         // The folder B should not have been sync'ed (and in particular not removed)
         QCOMPARE(oldLocalState.children["B"], fakeFolder.currentLocalState().children["B"]);
@@ -180,6 +181,68 @@ private Q_SLOTS:
         QVERIFY(!fakeFolder.syncOnce());
         QCOMPARE(errorSpy.size(), 1);
         QCOMPARE(errorSpy[0][0].toString(), expectedErrorString);
+    }
+
+    void testNestedUnavailableDirectoryIsRediscoveredAfterRecovery()
+    {
+        FakeFolder fakeFolder{FileInfo{}};
+        auto &remote = fakeFolder.remoteModifier();
+        remote.mkdir(u"A"_s);
+        remote.mkdir(u"A/B"_s);
+        remote.mkdir(u"A/C"_s);
+        QVERIFY(fakeFolder.syncOnce());
+
+        const auto parentPath = u"A"_s;
+        auto &journal = fakeFolder.syncJournal();
+        SyncJournalFileRecord parentBefore;
+        QVERIFY(journal.getFileRecord(parentPath, &parentBefore));
+        QVERIFY(parentBefore.isValid());
+        QCOMPARE(parentBefore._etag, remote.find(parentPath)->etag);
+
+        const auto missedFile = u"A/B/remote-change"_s;
+        const auto siblingFile = u"A/C/remote-change"_s;
+        remote.insert(missedFile);
+        remote.insert(siblingFile);
+        const auto changedParentEtag = remote.find(parentPath)->etag;
+        QVERIFY(changedParentEtag != parentBefore._etag);
+
+        bool unavailable = true;
+        int nestedListings = 0;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (request.attribute(QNetworkRequest::CustomVerbAttribute).toString() == u"PROPFIND"_s &&
+                request.url().path().endsWith(u"/A/B"_s)) {
+                ++nestedListings;
+                if (unavailable) {
+                    return new FakeErrorReply(operation, request, this, 503);
+                }
+            }
+            return nullptr;
+        });
+
+        const auto firstRunComplete = fakeFolder.syncOnce();
+        QVERIFY(nestedListings > 0);
+        auto partialLocalState = fakeFolder.currentLocalState();
+        QVERIFY(!partialLocalState.find(missedFile));
+        QVERIFY(partialLocalState.find(siblingFile));
+        SyncJournalFileRecord parentAfterFailure;
+        QVERIFY(journal.getFileRecord(parentPath, &parentAfterFailure));
+        QVERIFY(parentAfterFailure.isValid());
+        QCOMPARE(parentAfterFailure._etag, parentBefore._etag);
+
+        // Only the listing endpoint recovers; nothing changes the server ETags.
+        unavailable = false;
+        nestedListings = 0;
+        QVERIFY(fakeFolder.syncOnce());
+        QVERIFY(nestedListings > 0);
+        auto recoveredLocalState = fakeFolder.currentLocalState();
+        QVERIFY(recoveredLocalState.find(missedFile));
+        QCOMPARE(remote.find(parentPath)->etag, changedParentEtag);
+        SyncJournalFileRecord parentAfterRecovery;
+        QVERIFY(journal.getFileRecord(parentPath, &parentAfterRecovery));
+        QVERIFY(parentAfterRecovery.isValid());
+        QCOMPARE(parentAfterRecovery._etag, changedParentEtag);
+        QCOMPARE(recoveredLocalState, fakeFolder.currentRemoteState());
+        QVERIFY(!firstRunComplete);
     }
 
     void testMissingData()
