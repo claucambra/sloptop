@@ -205,6 +205,105 @@ private Q_SLOTS:
         QCOMPARE(folderMan->scheduleQueue().constFirst(), queued);
     }
 
+    void testDelayedFolderSchedulingCoalescesAndHonorsPause()
+    {
+        QTemporaryDir configDir;
+        QTemporaryDir localRoot;
+        QVERIFY(configDir.isValid());
+        QVERIFY(localRoot.isValid());
+        QVERIFY(ConfigFile::setConfDir(configDir.path()));
+        FolderMan::resetInstance();
+        FakeFolder fakeFolder{FileInfo{}};
+        const auto resetFolderMan = qScopeGuard([] {
+            FolderMan::resetInstance();
+        });
+
+        QDir localDir(localRoot.path());
+        QVERIFY(localDir.mkdir(u"current"_s));
+        QVERIFY(localDir.mkdir(u"queued"_s));
+        QVERIFY(localDir.mkdir(u"delayed"_s));
+        auto *const folderMan = FolderMan::instance();
+        auto *const current = folderMan->addFolder(&fakeFolder.accountState(), folderDefinition(localDir.filePath(u"current"_s)));
+        auto *const queued = folderMan->addFolder(&fakeFolder.accountState(), folderDefinition(localDir.filePath(u"queued"_s)));
+        auto *const delayed = folderMan->addFolder(&fakeFolder.accountState(), folderDefinition(localDir.filePath(u"delayed"_s)));
+        QVERIFY(current);
+        QVERIFY(queued);
+        QVERIFY(delayed);
+        QVERIFY(delayed->canSync());
+
+        // Reserve an unrelated folder and exercise queue admission without a wall-clock wait.
+        folderMan->_currentSyncFolder = current;
+        folderMan->_scheduledFolders.clear();
+        folderMan->_scheduledFolders.enqueue(queued);
+        folderMan->_startScheduledSyncTimer.stop();
+        QSignalSpy queueChanged(folderMan, &FolderMan::scheduleQueueChanged);
+
+        folderMan->scheduleFolderWithDelay(delayed, std::chrono::seconds(10));
+        auto *const firstTimer = folderMan->_delayedFolderSchedules.value(delayed);
+        QVERIFY(firstTimer);
+        QVERIFY(firstTimer->isActive());
+        folderMan->scheduleFolderWithDelay(delayed, std::chrono::seconds(60));
+        QCOMPARE(folderMan->_delayedFolderSchedules.value(delayed), firstTimer);
+        QCOMPARE(firstTimer->interval(), 10'000);
+        QCOMPARE(queueChanged.count(), 0);
+
+        delayed->setSyncPaused(true);
+        firstTimer->stop();
+        QVERIFY(QMetaObject::invokeMethod(firstTimer, "timeout", Qt::DirectConnection));
+        QVERIFY(!folderMan->_delayedFolderSchedules.contains(delayed));
+        QCOMPARE(delayed->syncResult().status(), SyncResult::Paused);
+        QCOMPARE(folderMan->scheduleQueue().size(), 1);
+        QCOMPARE(queueChanged.count(), 0);
+
+        delayed->setSyncPaused(false);
+        QCOMPARE(folderMan->scheduleQueue().size(), 2);
+        QCOMPARE(folderMan->scheduleQueue().constLast(), delayed);
+        QCOMPARE(queueChanged.count(), 1);
+
+        folderMan->_scheduledFolders.removeAll(delayed);
+        folderMan->scheduleFolderWithDelay(delayed, std::chrono::seconds(10));
+        auto *const frontTimer = folderMan->_delayedFolderSchedules.value(delayed);
+        QVERIFY(frontTimer);
+        folderMan->scheduleFolderNext(delayed);
+        QVERIFY(!folderMan->_delayedFolderSchedules.contains(delayed));
+        QVERIFY(!frontTimer->isActive());
+        QVERIFY(QMetaObject::invokeMethod(frontTimer, "timeout", Qt::DirectConnection));
+        QCOMPARE(folderMan->scheduleQueue().size(), 2);
+        QCOMPARE(folderMan->scheduleQueue().constFirst(), delayed);
+        QCOMPARE(folderMan->scheduleQueue().constLast(), queued);
+        QCOMPARE(queueChanged.count(), 2);
+
+        folderMan->_scheduledFolders.removeAll(delayed);
+        folderMan->scheduleFolderWithDelay(delayed, std::chrono::seconds(10));
+        auto *const immediateTimer = folderMan->_delayedFolderSchedules.value(delayed);
+        QVERIFY(immediateTimer);
+        // A legitimate zero-delay admission supersedes the older delayed request.
+        folderMan->scheduleFolderWithDelay(delayed, std::chrono::seconds::zero());
+        QVERIFY(!folderMan->_delayedFolderSchedules.contains(delayed));
+        QVERIFY(!immediateTimer->isActive());
+        QVERIFY(QMetaObject::invokeMethod(immediateTimer, "timeout", Qt::DirectConnection));
+        QCOMPARE(folderMan->scheduleQueue().size(), 2);
+        QCOMPARE(folderMan->scheduleQueue().constFirst(), queued);
+        QCOMPARE(folderMan->scheduleQueue().constLast(), delayed);
+        QCOMPARE(queueChanged.count(), 3);
+
+        folderMan->_scheduledFolders.removeAll(delayed);
+        folderMan->scheduleFolderWithDelay(delayed, std::chrono::seconds(10));
+        auto *const eligibleTimer = folderMan->_delayedFolderSchedules.value(delayed);
+        QVERIFY(eligibleTimer);
+        eligibleTimer->stop();
+        QVERIFY(QMetaObject::invokeMethod(eligibleTimer, "timeout", Qt::DirectConnection));
+        QVERIFY(!folderMan->_delayedFolderSchedules.contains(delayed));
+        QCOMPARE(folderMan->scheduleQueue().size(), 2);
+        QCOMPARE(folderMan->scheduleQueue().constFirst(), queued);
+        QCOMPARE(folderMan->scheduleQueue().constLast(), delayed);
+        QCOMPARE(queueChanged.count(), 4);
+
+        QVERIFY(QMetaObject::invokeMethod(eligibleTimer, "timeout", Qt::DirectConnection));
+        QCOMPARE(folderMan->scheduleQueue().size(), 2);
+        QCOMPARE(queueChanged.count(), 4);
+    }
+
     void testFileDetailsTracksChangesAfterAtomicReplacement()
     {
         QTemporaryDir configDir;
