@@ -46,6 +46,22 @@ endif()
 
 nextcloud_add_test(NetrcParser)
 nextcloud_add_test(OwnSql)
+target_link_libraries(OwnSqlTest PRIVATE SQLite::SQLite3)
+
+# SQLite can omit the shared-cache entry point entirely, even if its header declares it.
+include(CheckCXXSourceCompiles)
+include(CMakePushCheckState)
+cmake_push_check_state(RESET)
+set(CMAKE_REQUIRED_LIBRARIES SQLite::SQLite3)
+check_cxx_source_compiles([=[
+    #include <sqlite3.h>
+    int main() { return sqlite3_enable_shared_cache(0); }
+]=] HAVE_SQLITE3_ENABLE_SHARED_CACHE)
+cmake_pop_check_state()
+if(HAVE_SQLITE3_ENABLE_SHARED_CACHE)
+    target_compile_definitions(OwnSqlTest PRIVATE HAVE_SQLITE3_ENABLE_SHARED_CACHE)
+endif()
+
 nextcloud_add_test(SyncJournalDB)
 target_link_libraries(SyncJournalDBTest PRIVATE SQLite::SQLite3)
 nextcloud_add_test(SyncFileItem)
