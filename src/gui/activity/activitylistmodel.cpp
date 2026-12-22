@@ -200,6 +200,13 @@ QVariant ActivityListModel::data(const QModelIndex &index, int role) const
                                                                                      : activity._file;
         if (!fileName.isEmpty()) {
             const auto folder = FolderMan::instance()->folder(activity._folder);
+            if (activity._type == Activity::SyncFileItemType
+                && !activity.isSyncIssue()
+                && !activity._folder.isEmpty()
+                && !folder) {
+                // A completed sync item stores a path relative to its original sync folder.
+                return QString();
+            }
 
             const QString relPath = folder ? folder->remotePathTrailingSlash() + fileName
                                            : fileName;
