@@ -1197,6 +1197,7 @@ public final class FilesDatabaseManager: Sendable {
             sourceMetadata: metadata,
             remoteInterface: remoteInterface,
             dbManager: self,
+            requiresDirectoryTarget: true,
             depth: .target,
             taskHandler: taskHandler,
             isCancelled: isCancelled,
