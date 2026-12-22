@@ -165,6 +165,46 @@ private Q_SLOTS:
         QVERIFY(folderMan->ignoreHiddenFiles());
     }
 
+    void testRemovingIdleCurrentFolderRearmsQueue()
+    {
+        QTemporaryDir configDir;
+        QTemporaryDir localRoot;
+        QVERIFY(configDir.isValid());
+        QVERIFY(localRoot.isValid());
+        QVERIFY(ConfigFile::setConfDir(configDir.path()));
+        FolderMan::resetInstance();
+        FakeFolder fakeFolder{FileInfo{}};
+        const auto resetFolderMan = qScopeGuard([] {
+            FolderMan::resetInstance();
+        });
+
+        QDir localDir(localRoot.path());
+        QVERIFY(localDir.mkdir(u"current"_s));
+        QVERIFY(localDir.mkdir(u"queued"_s));
+        auto *const folderMan = FolderMan::instance();
+        auto *const current = folderMan->addFolder(&fakeFolder.accountState(), folderDefinition(localDir.filePath(u"current"_s)));
+        auto *const queued = folderMan->addFolder(&fakeFolder.accountState(), folderDefinition(localDir.filePath(u"queued"_s)));
+        QVERIFY(current);
+        QVERIFY(queued);
+        QVERIFY(!current->isSyncRunning());
+        QVERIFY(!queued->isSyncRunning());
+
+        // Model the reservation window without waiting for a sync or processing timers.
+        folderMan->_currentSyncFolder = current;
+        folderMan->_scheduledFolders.clear();
+        folderMan->_scheduledFolders.enqueue(queued);
+        folderMan->_startScheduledSyncTimer.stop();
+
+        const QPointer<Folder> removedFolder{current};
+        folderMan->removeFolder(current);
+
+        QVERIFY(removedFolder.isNull());
+        QVERIFY(folderMan->_startScheduledSyncTimer.isActive());
+        QVERIFY(!folderMan->currentSyncFolder());
+        QCOMPARE(folderMan->scheduleQueue().size(), 1);
+        QCOMPARE(folderMan->scheduleQueue().constFirst(), queued);
+    }
+
     void testFileDetailsTracksChangesAfterAtomicReplacement()
     {
         QTemporaryDir configDir;
