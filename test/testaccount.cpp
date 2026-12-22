@@ -242,27 +242,27 @@ private Q_SLOTS:
         QFETCH(QStringList, expectedPaths);
 
         FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12()};
-        fakeFolder.remoteModifier().mkdir("A/sub1");
-        fakeFolder.remoteModifier().mkdir("A/sub1/sub2");
-        fakeFolder.remoteModifier().mkdir("A/sub1/sub2");
+        auto &remote = fakeFolder.remoteModifier();
+        remote.mkdir(u"A/sub1"_s);
+        remote.mkdir(u"A/sub1/sub2"_s);
 
-        // prepare shares that are not allowed to be downloaded
-        std::function<void(FileInfo &)> makeSharedNoDownload;
-        makeSharedNoDownload = [&makeSharedNoDownload](FileInfo &fileInfo) -> void {
-            fileInfo.isShared = true;
-            fileInfo.downloadForbidden = true;
-            for (auto &subItem : fileInfo.children) {
-                makeSharedNoDownload(subItem);
-            }
-        };
-        FileInfo sharedNoDownload { "shared_nodownload"_L1, { { "file1"_L1, 32 }, { "file2"_L1, 32 } } };
-        FileInfo sharedNoDownloadSub { "subdir"_L1, { { "file3"_L1, 32 }, { "file4"_L1, 32 } } };
-        FileInfo aSubSharedNoDownload { "sub_nodownload"_L1, { { "file4"_L1, 32 }, { "file5"_L1, 32 } } };
-        sharedNoDownload.children.insert(sharedNoDownloadSub.name, std::move(sharedNoDownloadSub));
-        makeSharedNoDownload(sharedNoDownload);
-        makeSharedNoDownload(aSubSharedNoDownload);
-        fakeFolder.remoteModifier().children.insert(sharedNoDownload.name, std::move(sharedNoDownload));
-        fakeFolder.remoteModifier().find("A")->children.insert(aSubSharedNoDownload.name, std::move(aSubSharedNoDownload));
+        // Build shares through the fake filesystem so every DAV href keeps its parent path.
+        const QStringList folders{u"A/sub_nodownload"_s, u"shared_nodownload"_s, u"shared_nodownload/subdir"_s};
+        const QStringList files{u"A/sub_nodownload/file4"_s, u"A/sub_nodownload/file5"_s,
+            u"shared_nodownload/file1"_s, u"shared_nodownload/file2"_s,
+            u"shared_nodownload/subdir/file3"_s, u"shared_nodownload/subdir/file4"_s};
+        for (const auto &folder : folders) {
+            remote.mkdir(folder);
+        }
+        for (const auto &file : files) {
+            remote.insert(file, 32);
+        }
+        for (const auto &path : folders + files) {
+            auto *const entry = remote.find(path);
+            QVERIFY(entry);
+            entry->isShared = true;
+            entry->downloadForbidden = true;
+        }
 
         const auto account = fakeFolder.account();
 
