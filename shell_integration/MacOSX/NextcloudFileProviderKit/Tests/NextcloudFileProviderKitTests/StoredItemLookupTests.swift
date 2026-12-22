@@ -9,6 +9,7 @@ import NextcloudFileProviderKitMocks
 @testable import NextcloudKit
 import os
 import Testing
+@testable import TestInterface
 
 struct StoredItemLookupTests {
     enum ChildState: CaseIterable {
