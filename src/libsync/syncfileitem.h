@@ -312,6 +312,9 @@ public:
     qint64 _previousSize = 0;
     time_t _previousModtime = 0;
 
+    // A direct remote listing omitted a tracked regular file that was unchanged locally.
+    bool _checkLocalFileBeforeRemoval = false;
+
     QString _directDownloadUrl;
     QString _directDownloadCookies;
 
