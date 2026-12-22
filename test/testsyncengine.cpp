@@ -270,6 +270,48 @@ private Q_SLOTS:
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
     }
 
+    void testCreatedRemoteFolderReportsMetadataFailure()
+    {
+        const auto path = u"new-folder"_s;
+        int mkdirRequests = 0;
+        int metadataRequests = 0;
+        FakeFolder folder{FileInfo{}};
+        folder.localModifier().mkdir(path);
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (getFilePathFromUrl(request.url()) != path) {
+                return nullptr;
+            }
+            const auto verb = request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray();
+            if (verb == "MKCOL") {
+                ++mkdirRequests;
+            } else if (verb == "PROPFIND" && request.rawHeader("Depth") == "0") {
+                ++metadataRequests;
+                return new FakeErrorReply(operation, request, this, 503);
+            }
+            return nullptr;
+        });
+
+        ItemCompletedSpy completed(folder);
+        QVERIFY(!folder.syncOnce());
+        QCOMPARE(mkdirRequests, 1);
+        QCOMPARE(metadataRequests, 1);
+        const auto *const remote = folder.remoteModifier().find(path);
+        QVERIFY(remote);
+        QVERIFY(remote->isDir);
+
+        const auto item = completed.findItem(path);
+        QVERIFY(item);
+        QCOMPARE(item->_status, SyncFileItem::NormalError);
+        QCOMPARE(item->_httpErrorCode, 201);
+        QVERIFY(item->_errorString.contains(u"retrieve metadata"_s));
+        QVERIFY(item->_errorString.contains(path));
+        QVERIFY(item->_errorString.contains(u"HTTP 503"_s));
+
+        SyncJournalFileRecord record;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &record));
+        QVERIFY(!record.isValid());
+    }
+
     void testDirUploadWithDelayedAlgorithm() {
         QSKIP("bulk upload is disabled");
 
