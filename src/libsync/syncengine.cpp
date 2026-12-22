@@ -423,10 +423,12 @@ void OCC::SyncEngine::slotItemDiscovered(const OCC::SyncFileItemPtr &item)
                 item->_instruction = CSYNC_INSTRUCTION_ERROR;
                 item->_errorString = tr("Could not set file record to local DB: %1").arg(rec.path());
                 qCWarning(lcEngine) << "Could not set file record to local DB" << rec.path();
+                _localMetadataUpdateFailed = true;
+                Q_EMIT itemCompleted(item, ErrorCategory::GenericError);
+            } else {
+                // The shared flag may have changed; notify SyncFileStatusTracker.
+                Q_EMIT itemCompleted(item, ErrorCategory::NoError);
             }
-
-            // This might have changed the shared flag, so we must notify SyncFileStatusTracker for example
-            Q_EMIT itemCompleted(item, ErrorCategory::NoError);
         } else {
             // Update only outdated data from the disk.
 
