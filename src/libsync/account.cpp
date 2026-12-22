@@ -1246,9 +1246,10 @@ void Account::setAskUserForMnemonic(const bool ask)
     Q_EMIT askUserForMnemonicChanged();
 }
 
-void Account::listRemoteFolder(QPromise<OCC::PlaceholderCreateInfo> *promise, const QString &remoteSyncRootPath, const QString &subPath, SyncJournalDb *journalForFolder)
+void Account::listRemoteFolder(const QSharedPointer<QPromise<QList<OCC::PlaceholderCreateInfo>>> &promise, const QString &remoteSyncRootPath, const QString &subPath, SyncJournalDb *journalForFolder)
 {
     qCInfo(lcAccount()) << "ls col job requested for" << subPath;
+    promise->start();
 
     if (!credentials()->ready()) {
         qCWarning(lcAccount()) << "credentials are not ready" << subPath;
@@ -1262,26 +1263,24 @@ void Account::listRemoteFolder(QPromise<OCC::PlaceholderCreateInfo> *promise, co
 
     listFolderJob->setProperties(props);
 
-    QObject::connect(listFolderJob, &OCC::LsColJob::networkError, this, [promise, subPath] (QNetworkReply *reply) {
+    const auto entries = QSharedPointer<QList<PlaceholderCreateInfo>>::create();
+    QObject::connect(listFolderJob, &OCC::LsColJob::finishedWithError, this, [promise, subPath](QNetworkReply *reply) {
         if (reply) {
             qCWarning(lcAccount()) << "ls col job" << subPath << "error" << reply->errorString();
+        } else {
+            qCWarning(lcAccount()) << "ls col job" << subPath << "error without a reply";
         }
-
-        qCWarning(lcAccount()) << "ls col job" << subPath << "error without a reply";
         promise->finish();
     });
 
-    QObject::connect(listFolderJob, &OCC::LsColJob::finishedWithError, this, [promise, subPath] (QNetworkReply *reply) {
-        if (reply) {
-            qCWarning(lcAccount()) << "ls col job" << subPath << "error" << reply->errorString();
+    QObject::connect(listFolderJob, &OCC::LsColJob::finishedWithoutError, this, [promise, subPath, listFolderJob, entries] {
+        const auto *const reply = listFolderJob->reply();
+        if (reply && reply->error() == QNetworkReply::NoError) {
+            qCInfo(lcAccount()) << "ls col job" << subPath << "finished";
+            promise->addResult(std::move(*entries));
+        } else {
+            qCWarning(lcAccount()) << "ls col job" << subPath << "did not complete successfully";
         }
-
-        qCWarning(lcAccount()) << "ls col job" << subPath << "error without a reply";
-        promise->finish();
-    });
-
-    QObject::connect(listFolderJob, &OCC::LsColJob::finishedWithoutError, this, [promise, subPath] () {
-        qCInfo(lcAccount()) << "ls col job" << subPath << "finished";
         promise->finish();
     });
 
@@ -1292,7 +1291,7 @@ void Account::listRemoteFolder(QPromise<OCC::PlaceholderCreateInfo> *promise, co
         syncRootPath = syncRootPath.mid(baseRemotePath.size());
     }
 
-    QObject::connect(listFolderJob, &OCC::LsColJob::directoryListingIterated, this, [promise, remoteSyncRootPath, syncRootPath, journalForFolder, this](const QString &completeDavPath, const QMap<QString, QString> &properties) {
+    QObject::connect(listFolderJob, &OCC::LsColJob::directoryListingIterated, this, [entries, syncRootPath, journalForFolder, this](const QString &completeDavPath, const QMap<QString, QString> &properties) {
         if (!sender()->property("ignoredFirst").toBool()) {
             sender()->setProperty("ignoredFirst", true);
             return;
@@ -1326,10 +1325,9 @@ void Account::listRemoteFolder(QPromise<OCC::PlaceholderCreateInfo> *promise, co
             return;
         }
 
-        promise->emplaceResult(itemFileName, itemFileName.toStdWString(), absoluteItemPathName, newEntry);
+        entries->emplace_back(itemFileName, itemFileName.toStdWString(), absoluteItemPathName, newEntry);
     });
 
-    promise->start();
     listFolderJob->start();
     qCInfo(lcAccount()) << "ls col job started";
 }

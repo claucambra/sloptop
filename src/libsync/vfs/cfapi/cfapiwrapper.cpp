@@ -183,7 +183,9 @@ void cfApiSendPlaceholdersTransferInfo(const CF_CONNECTION_KEY &connectionKey,
     opInfo.TransferKey = transferKey;
 
     opParams.ParamSize = CF_SIZE_OF_OP_PARAM(TransferPlaceholders);
-    opParams.TransferPlaceholders.Flags = CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_DISABLE_ON_DEMAND_POPULATION;
+    opParams.TransferPlaceholders.Flags = status == STATUS_SUCCESS
+        ? CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_DISABLE_ON_DEMAND_POPULATION
+        : CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_NONE;
     opParams.TransferPlaceholders.CompletionStatus = status;
 
     if (!newEntries.isEmpty()) {
@@ -597,39 +599,35 @@ void CALLBACK cfApiFetchPlaceHolders(const CF_CALLBACK_INFO *callbackInfo, const
 
     QEventLoop localEventLoop;
 
-    auto lsPropPromise = QPromise<OCC::PlaceholderCreateInfo>{};
-    auto lsPropFuture = lsPropPromise.future();
-    auto lsPropFutureWatcher = QFutureWatcher<OCC::PlaceholderCreateInfo>{};
-    lsPropFutureWatcher.setFuture(lsPropFuture);
+    using FolderEntries = QList<OCC::PlaceholderCreateInfo>;
+    auto listingPromise = QSharedPointer<QPromise<FolderEntries>>::create();
+    const auto listingFuture = listingPromise->future();
+    auto listingWatcher = QFutureWatcher<FolderEntries>{};
+    QObject::connect(&listingWatcher, &QFutureWatcher<FolderEntries>::finished, &localEventLoop, &QEventLoop::quit);
+    listingWatcher.setFuture(listingFuture);
 
-    QList<OCC::PlaceholderCreateInfo> newEntries;
+    if (!QMetaObject::invokeMethod(vfs->params().account.data(),
+                                   &OCC::Account::listRemoteFolder,
+                                   listingPromise,
+                                   remoteSyncRootPath,
+                                   serverPath,
+                                   vfs->params().journal)) {
+        sendTransferError();
+        return;
+    }
 
-    QObject::connect(&lsPropFutureWatcher, &QFutureWatcher<QStringList>::finished, &localEventLoop, [&localEventLoop]() {
-        qCInfo(lcCfApiWrapper()) << "ls prop finished";
-        localEventLoop.quit();
-    });
-
-    QObject::connect(&lsPropFutureWatcher, &QFutureWatcher<QStringList>::resultReadyAt, &localEventLoop, [&newEntries, &lsPropFutureWatcher](int resultIndex) {
-        qCInfo(lcCfApiWrapper()) << "ls prop result at index" << resultIndex;
-        const auto &newResultEntries = lsPropFutureWatcher.resultAt(resultIndex);
-        newEntries.append(newResultEntries);
-    });
-
-    QObject::connect(&lsPropFutureWatcher, &QFutureWatcher<QStringList>::started, &localEventLoop, []() {
-        qCInfo(lcCfApiWrapper()) << "ls prop started";
-    });
-
-    QMetaObject::invokeMethod(vfs->params().account.data(),
-                              &OCC::Account::listRemoteFolder,
-                              &lsPropPromise,
-                              remoteSyncRootPath,
-                              serverPath,
-                              vfs->params().journal);
-
+    // The queued invocation and listing job own the promise until completion.
+    listingPromise.clear();
     qCInfo(lcCfApiWrapper()) << "ls prop requested" << path << serverPath;
 
     localEventLoop.exec();
+    if (listingFuture.resultCount() != 1) {
+        qCWarning(lcCfApiWrapper()) << "ls prop failed" << path << serverPath;
+        sendTransferError();
+        return;
+    }
 
+    auto newEntries = listingFuture.result();
     qCInfo(lcCfApiWrapper()) << "ls prop finished" << path << serverPath << "discovered new entries:" << newEntries.size();
 
     sendTransferInfo(newEntries, serverPath);
