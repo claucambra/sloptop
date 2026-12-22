@@ -1193,6 +1193,118 @@ private Q_SLOTS:
         QVERIFY(unmanagedFolder->syncPaused());
     }
 
+    void testPausingDiscoveryPreservesFailureStreak_data()
+    {
+        QTest::addColumn<bool>("resumeBeforeCompletion");
+        QTest::addColumn<bool>("itemFailedBeforePause");
+        QTest::newRow("resume-after-completion") << false << false;
+        QTest::newRow("resume-before-queued-completion") << true << false;
+        QTest::newRow("error-before-fast-resume") << true << true;
+    }
+
+    void testPausingDiscoveryPreservesFailureStreak()
+    {
+        QFETCH(bool, resumeBeforeCompletion);
+        QFETCH(bool, itemFailedBeforePause);
+
+        QTemporaryDir configDir;
+        QTemporaryDir localDir;
+        QVERIFY(configDir.isValid());
+        QVERIFY(localDir.isValid());
+        QVERIFY(ConfigFile::setConfDir(configDir.path()));
+        QFile excludeFile(ConfigFile().excludeFile(ConfigFile::UserScope));
+        QVERIFY(excludeFile.open(QIODevice::WriteOnly));
+        excludeFile.close();
+
+        FolderMan::resetInstance();
+        FakeFolder fakeServer{FileInfo{}};
+        const auto resetFolderMan = qScopeGuard([] {
+            FolderMan::resetInstance();
+        });
+        auto *const folderMan = FolderMan::instance();
+        folderMan->setSyncEnabled(false);
+        auto *const folder = folderMan->addFolder(&fakeServer.accountState(), folderDefinition(localDir.path()));
+        QVERIFY(folder);
+        QVERIFY(folder->canSync());
+
+        const auto failedFile = u"a-failed.txt"_s;
+        const auto heldFile = u"z-held.txt"_s;
+        bool interruptedRun = false;
+        int heldRequests = 0;
+        fakeServer.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            const auto path = getFilePathFromUrl(request.url());
+            const bool rootListing = request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray() == "PROPFIND"
+                && request.rawHeader("Depth") == "1" && path.isEmpty();
+            if (!interruptedRun && rootListing) {
+                return new FakeErrorReply(operation, request, this, 503);
+            }
+            const bool download = operation == QNetworkAccessManager::GetOperation;
+            if (interruptedRun && itemFailedBeforePause && download && path == failedFile) {
+                return new FakeErrorReply(operation, request, this, 403);
+            }
+            if (interruptedRun && ((!itemFailedBeforePause && rootListing) || (itemFailedBeforePause && download && path == heldFile))) {
+                ++heldRequests;
+                auto heldRequest = request;
+                heldRequest.setTransferTimeout(0);
+                return new FakeHangingReply(operation, heldRequest, this);
+            }
+            return nullptr;
+        });
+        const auto resetOverride = qScopeGuard([&fakeServer] {
+            fakeServer.setServerOverride({});
+        });
+
+        QSignalSpy finished(folder, &Folder::syncFinished);
+        folder->prepareToSync();
+        folder->startSync();
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(folder->syncResult().status(), SyncResult::Error);
+        QCOMPARE(folder->consecutiveFailingSyncs(), 1);
+
+        interruptedRun = true;
+        if (itemFailedBeforePause) {
+            fakeServer.remoteModifier().insert(failedFile);
+            fakeServer.remoteModifier().insert(heldFile);
+        }
+        folder->prepareToSync();
+        folder->startSync();
+        QTRY_COMPARE(heldRequests, 1);
+        if (itemFailedBeforePause) {
+            QTRY_VERIFY(!folder->syncResult().errorStrings().isEmpty());
+        }
+        QVERIFY(folder->syncEngine().isSyncRunning());
+
+        QSignalSpy engineFinished(&folder->syncEngine(), &SyncEngine::finished);
+        // Same pause and cancellation entry points used by Pause All.
+        folder->setSyncPaused(true);
+        folder->terminateSyncForPause();
+        folder->terminateSyncForPause();
+        QCOMPARE(finished.count(), 1);
+        if (resumeBeforeCompletion) {
+            folder->setSyncPaused(false);
+        }
+
+        QTRY_COMPARE(engineFinished.count(), 1);
+        QCOMPARE(engineFinished.first().first().toBool(), false);
+        QTRY_COMPARE(finished.count(), 2);
+        QCOMPARE(folder->consecutiveFailingSyncs(), itemFailedBeforePause ? 2 : 1);
+        if (!resumeBeforeCompletion) {
+            QCOMPARE(folder->syncResult().status(), SyncResult::Paused);
+            folder->setSyncPaused(false);
+        }
+        QVERIFY(folderMan->scheduleQueue().contains(folder));
+        if (itemFailedBeforePause) {
+            return;
+        }
+
+        fakeServer.setServerOverride({});
+        folder->prepareToSync();
+        folder->startSync();
+        QTRY_COMPARE(finished.count(), 3);
+        QCOMPARE(folder->syncResult().status(), SyncResult::Success);
+        QCOMPARE(folder->consecutiveFailingSyncs(), 0);
+    }
+
     void testTrayOverallStatusWithPausedFolder_data()
     {
         QTest::addColumn<SyncResult::Status>("firstStatus");
