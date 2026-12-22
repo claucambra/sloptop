@@ -10,6 +10,7 @@
 
 #include <QtTest>
 #include "syncenginetestutils.h"
+#include <clientsideencryption.h>
 #include <common/syncjournalfilerecord.h>
 #include <syncengine.h>
 #include <localdiscoverytracker.h>
@@ -243,6 +244,111 @@ private Q_SLOTS:
         QCOMPARE(parentAfterRecovery._etag, changedParentEtag);
         QCOMPARE(recoveredLocalState, fakeFolder.currentRemoteState());
         QVERIFY(!firstRunComplete);
+    }
+
+    void testUnavailableEncryptedMetadataPreservesDirectory()
+    {
+        FakeFolder fakeFolder{FileInfo{}};
+        auto &remote = fakeFolder.remoteModifier();
+        const auto parentPath = u"A"_s;
+        const auto encryptedFolderPath = u"A/B"_s;
+        const auto originalFile = u"A/B/document.txt"_s;
+        const auto opaqueFile = u"A/B/0123456789abcdef0123456789abcdef"_s;
+        const auto siblingFile = u"A/C/remote-change"_s;
+        remote.mkdir(parentPath);
+        remote.mkdir(encryptedFolderPath);
+        remote.mkdir(u"A/C"_s);
+        remote.insert(originalFile, 7, 'o');
+        QVERIFY(fakeFolder.syncOnce());
+
+        auto &journal = fakeFolder.syncJournal();
+        SyncJournalFileRecord parentBefore;
+        QVERIFY(journal.getFileRecord(parentPath, &parentBefore));
+        QVERIFY(parentBefore.isValid());
+        SyncJournalFileRecord originalRecord;
+        QVERIFY(journal.getFileRecord(originalFile, &originalRecord));
+        QVERIFY(originalRecord.isValid());
+        originalRecord._e2eMangledName = opaqueFile.toUtf8();
+        originalRecord._e2eEncryptionStatus = SyncJournalFileRecord::EncryptionStatus::EncryptedMigratedV2_0;
+        QVERIFY(journal.setFileRecord(originalRecord));
+        QVERIFY(journal.commit(u"seed encrypted file record"_s));
+
+        const auto account = fakeFolder.syncEngine().account();
+        account->setCapabilities({{u"end-to-end-encryption"_s, QVariantMap{
+            {u"enabled"_s, true},
+            {u"api-version"_s, u"2.0"_s},
+        }}});
+        // Bypass keychain setup only. A failed metadata request never uses a key.
+        QVERIFY(QMetaObject::invokeMethod(account->e2e(), "setMnemonic", Qt::DirectConnection, Q_ARG(QString, QStringLiteral("fake-test-only"))));
+        QVERIFY(account->e2e()->isInitialized());
+        remote.rename(originalFile, opaqueFile);
+        remote.setE2EE(encryptedFolderPath, true);
+        remote.insert(siblingFile);
+        const auto changedParentEtag = remote.find(parentPath)->etag;
+        QVERIFY(changedParentEtag != parentBefore._etag);
+        const QByteArray metadataSuffix = QByteArrayLiteral("/meta-data/") + remote.find(encryptedFolderPath)->numericFileId();
+
+        int metadataRequests = 0;
+        int opaqueDownloads = 0;
+        int encryptedDirectoryWrites = 0;
+        const auto isInEncryptedDirectory = [&encryptedFolderPath](const QUrl &url) {
+            auto path = getFilePathFromUrl(url);
+            if (path.endsWith(u'/')) {
+                path.chop(1);
+            }
+            return path == encryptedFolderPath || path.startsWith(encryptedFolderPath + u'/');
+        };
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation == QNetworkAccessManager::GetOperation && request.url().path().toUtf8().endsWith(metadataSuffix)) {
+                ++metadataRequests;
+                return new FakeErrorReply(operation, request, this, 502);
+            }
+            if (operation == QNetworkAccessManager::GetOperation && request.url().path().endsWith(u'/' + opaqueFile)) {
+                ++opaqueDownloads;
+                return new FakeErrorReply(operation, request, this, 502);
+            }
+
+            const auto verb = request.attribute(QNetworkRequest::CustomVerbAttribute).toString();
+            const auto isWrite = operation == QNetworkAccessManager::PutOperation
+                || operation == QNetworkAccessManager::PostOperation
+                || operation == QNetworkAccessManager::DeleteOperation
+                || verb == u"PUT"_s || verb == u"DELETE"_s || verb == u"MKCOL"_s || verb == u"MOVE"_s;
+            if (isWrite && (isInEncryptedDirectory(request.url()) || isInEncryptedDirectory(QUrl::fromEncoded(request.rawHeader("Destination"))))) {
+                ++encryptedDirectoryWrites;
+                return new FakeErrorReply(operation, request, this, 403);
+            }
+            return nullptr;
+        });
+
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto previousMetadataRequests = metadataRequests;
+            QVERIFY(!fakeFolder.syncOnce());
+            QVERIFY(metadataRequests > previousMetadataRequests);
+            QCOMPARE(opaqueDownloads, 0);
+            QCOMPARE(encryptedDirectoryWrites, 0);
+
+            auto local = fakeFolder.currentLocalState();
+            QVERIFY(local.find(siblingFile));
+            QVERIFY(!local.find(opaqueFile));
+            QFile original(QDir(fakeFolder.localPath()).filePath(originalFile));
+            QVERIFY(original.open(QIODevice::ReadOnly));
+            QCOMPARE(original.readAll(), QByteArray(7, 'o'));
+
+            SyncJournalFileRecord originalAfter;
+            QVERIFY(journal.getFileRecord(originalFile, &originalAfter));
+            QVERIFY(originalAfter.isValid());
+            QCOMPARE(originalAfter._fileId, originalRecord._fileId);
+            QCOMPARE(originalAfter._e2eMangledName, originalRecord._e2eMangledName);
+            SyncJournalFileRecord opaqueRecord;
+            QVERIFY(journal.getFileRecord(opaqueFile, &opaqueRecord));
+            QVERIFY(!opaqueRecord.isValid());
+
+            SyncJournalFileRecord parentAfter;
+            QVERIFY(journal.getFileRecord(parentPath, &parentAfter));
+            QVERIFY(parentAfter.isValid());
+            QCOMPARE(parentAfter._etag, parentBefore._etag);
+            QCOMPARE(remote.find(parentPath)->etag, changedParentEtag);
+        }
     }
 
     void testMissingData()
