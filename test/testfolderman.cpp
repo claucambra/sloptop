@@ -645,13 +645,21 @@ private Q_SLOTS:
         constexpr auto firstSharePath = "A/sharedwithme_A.txt";
         constexpr auto secondSharePath = "A/B/sharedwithme_B.data";
 
-        QScopedPointer<FakeQNAM> fakeQnam(new FakeQNAM({}));
-        OCC::AccountPtr account = OCC::Account::create();
-        account->setCredentials(new FakeCredentials{fakeQnam.data()});
+        // Account owns the network manager created by FakeCredentials.
+        auto *const fakeQnam = new FakeQNAM({});
+        const auto account = Account::create();
+        account->setCredentials(new FakeCredentials{fakeQnam});
         account->setUrl(QUrl(("http://example.de")));
-        OCC::AccountManager::instance()->addAccount(account);
+        auto *const accountManager = AccountManager::instance();
+        auto *const accountState = accountManager->addAccount(account);
 
         FakeFolder fakeFolder{FileInfo{}};
+        const auto cleanupAccount = qScopeGuard([this, fakeQnam, accountManager, accountState] {
+            fakeQnam->setOverride({});
+            _fm->unloadAndDeleteAllFolders();
+            // Test teardown should not start an app-token deletion job.
+            accountManager->removeAccountState(accountState);
+        });
         fakeFolder.remoteModifier().mkdir("A");
 
         fakeFolder.remoteModifier().insert(firstSharePath, 100);
@@ -670,7 +678,6 @@ private Q_SLOTS:
 
         FolderMan *folderman = FolderMan::instance();
         QCOMPARE(folderman, _fm.get());
-        OCC::AccountState *accountState = OCC::AccountManager::instance()->accounts().first().data();
         const auto folder = folderman->addFolder(accountState, folderDefinition(fakeFolder.localPath()));
         QVERIFY(folder);
 
@@ -733,8 +740,6 @@ private Q_SLOTS:
         QVERIFY(!fakeFolder.remoteModifier().find(secondSharePath));
         QVERIFY(fakeFolder.syncOnce());
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
-
-        OCC::AccountManager::instance()->deleteAccount(accountState);
     }
 
     void testCheckPathValidityWithExistingSyncJournal_data()
