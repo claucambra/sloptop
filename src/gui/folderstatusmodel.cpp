@@ -284,13 +284,13 @@ QVariant FolderStatusModel::data(const QModelIndex &index, int role) const
         return false;
 #endif
     case Qt::ToolTipRole: {
-        if (!progress.isNull()) {
+        if (accountConnected && !progress.isNull()) {
             // e.g. 13 seconds left, 500 MB of 1 GB, file 3 of 6
             return progress._overallSyncString;
         }
         auto toolTip = accountConnected
             ? Theme::instance()->statusHeaderText(folder->syncResult().status())
-            : tr("Signed out");
+            : AccountState::stateString(_accountState->state());
         toolTip += "\n";
         toolTip += folderInfo._folder->path();
         return toolTip;

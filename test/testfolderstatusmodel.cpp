@@ -8,6 +8,7 @@
 #include <QScopeGuard>
 #include <QStyleOptionViewItem>
 #include <QStandardPaths>
+#include <QWidget>
 #include <QAbstractItemModelTester>
 
 #include "accountstate.h"
@@ -15,8 +16,10 @@
 #include "folderstatusdelegate.h"
 #include "folderstatusmodel.h"
 #include "logger.h"
+#include "progressdispatcher.h"
 #include "syncenginetestutils.h"
 #include "testhelper.h"
+#include "theme.h"
 
 using namespace OCC;
 using namespace OCC::Utility;
@@ -84,6 +87,49 @@ private Q_SLOTS:
         const auto full = folder->syncResult().errorStrings();
         QCOMPARE_EQ(full.size(), 200);
         QCOMPARE_EQ(full.constLast(), QStringLiteral("Error 199"));
+    }
+
+    void disconnectedFolderTooltipShowsAccountState()
+    {
+        FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12(), {}, {}, false};
+        auto &accountState = fakeFolder.accountState();
+        QVERIFY(accountState.isConnected());
+
+        auto definition = folderDefinition(fakeFolder.localPath());
+        definition.targetPath = QStringLiteral("/");
+        definition.paused = true;
+        const auto folder = _folderMan->addFolder(&accountState, definition);
+        QVERIFY(folder);
+        const auto removeFolder = qScopeGuard([this, folder] { _folderMan->removeFolder(folder); });
+
+        QWidget surface;
+        surface.setAttribute(Qt::WA_DontShowOnScreen);
+        surface.show();
+        QVERIFY(surface.isVisible());
+        FolderStatusModel model(&surface);
+        model.setAccountState(&accountState);
+        const auto index = model.index(0, 0);
+        QVERIFY(index.isValid());
+        QCOMPARE_EQ(model.classify(index), FolderStatusModel::RootFolder);
+        const auto tooltip = [&] { return index.data(Qt::ToolTipRole).toString(); };
+        const auto pathSuffix = QStringLiteral("\n") + folder->path();
+
+        QCOMPARE_EQ(tooltip(), Theme::instance()->statusHeaderText(folder->syncResult().status()) + pathSuffix);
+
+        ProgressInfo progress;
+        progress._status = ProgressInfo::Discovery;
+        progress._currentDiscoveredRemoteFolder = QStringLiteral("synthetic-subfolder");
+        Q_EMIT folder->progressInfo(progress);
+        const auto progressTooltip = tooltip();
+        QVERIFY(progressTooltip.contains(progress._currentDiscoveredRemoteFolder));
+
+        accountState.setStateForTesting(AccountState::NetworkError);
+        QVERIFY(!accountState.isConnected());
+        QCOMPARE_EQ(tooltip(), AccountState::stateString(AccountState::NetworkError) + pathSuffix);
+
+        accountState.setStateForTesting(AccountState::SignedOut);
+        QVERIFY(accountState.isSignedOut());
+        QCOMPARE_EQ(tooltip(), AccountState::stateString(AccountState::SignedOut) + pathSuffix);
     }
 
     void queueChangeKeepsChildrenAfterCompletedStructuralSync()
