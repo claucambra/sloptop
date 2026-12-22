@@ -1523,6 +1523,8 @@ void ProcessDirectoryJob::processFileAnalyzeLocalInfo(
 #endif
                 item->_instruction = CSYNC_INSTRUCTION_REMOVE;
                 item->_direction = SyncFileItem::Down;
+                item->_checkLocalFileBeforeRemoval = _queryServer == NormalQuery
+                    && localEntry.type == ItemTypeFile && dbEntry._type == ItemTypeFile;
             } else if (dbEntry._type == ItemTypeVirtualFileDehydration || localEntry.type == ItemTypeVirtualFileDehydration) {
                 item->_direction = SyncFileItem::Down;
                 item->_instruction = CSYNC_INSTRUCTION_SYNC;

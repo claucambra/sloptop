@@ -173,6 +173,16 @@ void PropagateLocalRemove::start()
         moveToTrashIsFeasible = false;
     }
     auto fileInfo = QFileInfo{filename};
+    // The file may have been edited since discovery decided it was unchanged.
+    if (_item->_checkLocalFileBeforeRemoval && _item->_type == ItemTypeFile && !_item->_isSelectiveSync
+        && _item->_previousSize >= 0 && _item->_previousModtime > 0 && propagator()->syncOptions()._vfs->mode() == Vfs::Off
+        && FileSystem::fileExists(filename, fileInfo)
+        && !FileSystem::verifyFileUnchanged(filename, _item->_previousSize, _item->_previousModtime)) {
+        propagator()->_anotherSyncNeeded = true;
+        done(SyncFileItem::SoftError, tr("File has changed since discovery"), ErrorCategory::GenericError);
+        return;
+    }
+
     if (fileInfo.isDir()) {
         try {
             if (FileSystem::isFolderReadOnly(fileInfo.filesystemAbsolutePath())) {
