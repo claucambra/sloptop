@@ -25,7 +25,8 @@ RowLayout {
 
     property bool showDismissButton: false
 
-    property bool childHovered: fileDetailsButton.hovered || dismissActionButton.hovered
+    readonly property string copyableSyncFileErrorPath: activityData.copyableSyncFileErrorPath || ""
+    property bool childHovered: fileDetailsButton.hovered || copyErrorPathButton.hovered || dismissActionButton.hovered
 
     property int iconSize: Style.trayListItemIconSize
 
@@ -183,6 +184,30 @@ RowLayout {
 
                     onFileDetailsRequested: path => Systray.presentShareViewInTray(path)
                     onFileActionsRequested: path => Systray.presentFileActionsViewInSystray(path)
+                }
+
+                Button {
+                    id: copyErrorPathButton
+
+                    width: Style.activityListButtonWidth
+                    height: Style.activityListButtonHeight
+
+                    text: qsTr("Copy file path")
+                    Accessible.name: text
+                    icon.name: "edit-copy-symbolic"
+                    icon.source: "image://svgimage-custom-color/copy.svg/" + palette.buttonText
+                    icon.width: Style.activityListButtonIconSize
+                    icon.height: Style.activityListButtonIconSize
+                    display: Button.IconOnly
+
+                    ToolTip {
+                        popupType: Qt.platform.os === "windows" ? Popup.Item : Popup.Native
+                        text: parent.text
+                        visible: parent.hovered
+                    }
+
+                    visible: root.activityModel !== null && root.copyableSyncFileErrorPath !== ""
+                    onClicked: root.activityModel.slotCopySyncFileErrorPath(root.activityData.activityIndex)
                 }
 
                 Button {
