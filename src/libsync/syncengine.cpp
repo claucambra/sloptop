@@ -933,7 +933,10 @@ void SyncEngine::slotPropagationFinished(OCC::SyncFileItem::Status status)
     caseClashConflictRecordMaintenance();
 
     _journal->deleteStaleFlagsEntries();
-    _journal->commit("All Finished.", false);
+    const bool journalCommitted = _journal->commit("All Finished.", false);
+    if (!journalCommitted) {
+        Q_EMIT syncError(tr("Could not save changes to the sync journal."), ErrorCategory::GenericError);
+    }
 
     // Send final progress information even if no
     // files needed propagation, but clear the lastCompletedItem
@@ -942,7 +945,7 @@ void SyncEngine::slotPropagationFinished(OCC::SyncFileItem::Status status)
     _progressInfo->_status = ProgressInfo::Done;
     Q_EMIT transmissionProgress(*_progressInfo);
 
-    finalize(status == SyncFileItem::Success);
+    finalize(status == SyncFileItem::Success && journalCommitted);
 }
 
 void SyncEngine::finalize(bool success)
