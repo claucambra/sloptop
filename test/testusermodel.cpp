@@ -18,6 +18,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QSignalSpy>
 
 using namespace OCC;
 using namespace Qt::StringLiterals;
@@ -151,6 +152,32 @@ private Q_SLOTS:
 
         const auto alert = UserModel::instance()->data(modelIndex, UserModel::AccountAlertRole).toMap();
         QCOMPARE(alert.value(QStringLiteral("title")).toString(), QCoreApplication::translate("OCC::SyncStatusSummary", "Some files could not be synced!"));
+    }
+
+    void remembersDifferentAccountSelectedAtSameRow()
+    {
+        const auto model = UserModel::instance();
+        const auto row = model->currentUserId();
+        const auto user = model->currentUser();
+        QVERIFY(user);
+        const auto accountId = user->account()->id().toUInt();
+        const auto removedAccountId = accountId == 0 ? 1u : 0u;
+        ConfigFile config;
+        config.setLastSelectedAccount(removedAccountId);
+        QCOMPARE(config.lastSelectedAccount(), removedAccountId);
+
+        // Removing the selected row leaves the new occupant at that index not yet selected.
+        user->setCurrentUser(false);
+        QSignalSpy selectionChanged(model, &UserModel::currentUserChanged);
+        model->setCurrentUserId(row);
+
+        QCOMPARE(model->currentUserId(), row);
+        QVERIFY(user->isCurrentUser());
+        QCOMPARE(config.lastSelectedAccount(), accountId);
+        QCOMPARE(selectionChanged.count(), 1);
+
+        model->setCurrentUserId(row);
+        QCOMPARE(selectionChanged.count(), 1);
     }
 };
 
