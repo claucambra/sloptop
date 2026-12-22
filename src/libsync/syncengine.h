@@ -373,6 +373,7 @@ private:
 
     // true if there is at least one file which was not changed on the server
     bool _hasNoneFiles = false;
+    bool _localMetadataUpdateFailed = false;
 
     // true if there is at leasr one file with instruction REMOVE
     bool _hasRemoveFile = false;

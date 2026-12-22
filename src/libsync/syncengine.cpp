@@ -441,7 +441,11 @@ void OCC::SyncEngine::slotItemDiscovered(const OCC::SyncFileItemPtr &item)
             lockInfo._lockToken = item->_lockToken;
 
             if (!_journal->updateLocalMetadata(item->_file, item->_modtime, item->_size, item->_inode, lockInfo)) {
-                qCWarning(lcEngine) << "Could not update local metadata for file" << item->_file;
+                _localMetadataUpdateFailed = true;
+                item->_status = SyncFileItem::NormalError;
+                item->_errorString = tr("Could not update local metadata for %1 in the sync journal").arg(item->_file);
+                qCWarning(lcEngine) << item->_errorString;
+                Q_EMIT itemCompleted(item, ErrorCategory::GenericError);
             }
         }
         _hasNoneFiles = true;
@@ -533,6 +537,7 @@ void SyncEngine::startSync()
     _anotherSyncNeeded = NoFollowUpSync;
     _clearTouchedFilesTimer.stop();
 
+    _localMetadataUpdateFailed = false;
     _hasNoneFiles = false;
     _hasRemoveFile = false;
     _seenConflictFiles.clear();
@@ -945,7 +950,7 @@ void SyncEngine::slotPropagationFinished(OCC::SyncFileItem::Status status)
     _progressInfo->_status = ProgressInfo::Done;
     Q_EMIT transmissionProgress(*_progressInfo);
 
-    finalize(status == SyncFileItem::Success && journalCommitted);
+    finalize(status == SyncFileItem::Success && journalCommitted && !_localMetadataUpdateFailed);
 }
 
 void SyncEngine::finalize(bool success)
