@@ -899,6 +899,7 @@ void AccountSettings::slotFolderWizardAccepted()
                 QMessageBox::warning(this, tr("Folder creation failed"),
                     tr("<p>Could not create local folder <i>%1</i>.</p>")
                         .arg(Utility::escape(QDir::toNativeSeparators(definition.localPath))));
+                folderMan->setSyncEnabled(true);
                 return;
             }
         }
