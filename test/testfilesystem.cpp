@@ -13,6 +13,10 @@
 
 #include <functional>
 
+#ifndef Q_OS_WIN
+#include <unistd.h>
+#endif
+
 #include "common/filesystembase.h"
 #include "logger.h"
 #include "syncenginetestutils.h"
@@ -54,6 +58,93 @@ private Q_SLOTS:
     }
 
 #ifndef Q_OS_WIN
+    void testUncheckedRenameReplace_data()
+    {
+        QTest::addColumn<bool>("sourceExists");
+        QTest::newRow("failed-replacement-keeps-destination") << false;
+        QTest::newRow("successful-replacement-installs-source") << true;
+    }
+
+    void testUncheckedRenameReplace()
+    {
+        QFETCH(bool, sourceExists);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto sourcePath = directory.filePath(u"staged-é.tmp"_s);
+        const auto destinationPath = directory.filePath(u"existing-é.txt"_s);
+        const QByteArray originalBytes("original file contents");
+        const QByteArray replacementBytes("downloaded replacement");
+        QFile destination(destinationPath);
+        QVERIFY(destination.open(QIODevice::WriteOnly));
+        QCOMPARE(destination.write(originalBytes), originalBytes.size());
+        destination.close();
+        if (sourceExists) {
+            QFile source(sourcePath);
+            QVERIFY(source.open(QIODevice::WriteOnly));
+            QCOMPARE(source.write(replacementBytes), replacementBytes.size());
+            source.close();
+        }
+
+        QString error;
+        QCOMPARE(FileSystem::uncheckedRenameReplace(sourcePath, destinationPath, &error), sourceExists);
+        QCOMPARE(error.isEmpty(), sourceExists);
+        QVERIFY(!QFileInfo::exists(sourcePath));
+        QVERIFY(destination.open(QIODevice::ReadOnly));
+        QCOMPARE(destination.readAll(), sourceExists ? replacementBytes : originalBytes);
+    }
+
+    void testUncheckedRenameReplaceRejectsSameEntry()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto sourcePath = directory.filePath(u"source"_s);
+        const auto aliasPath = directory.filePath(u"alias"_s);
+        QFile source(sourcePath);
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        const QByteArray originalBytes("original file contents");
+        QCOMPARE(source.write(originalBytes), originalBytes.size());
+        source.close();
+
+        QString error;
+        QVERIFY(!FileSystem::uncheckedRenameReplace(sourcePath, sourcePath, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(QFileInfo::exists(sourcePath));
+
+        const auto encodedSourcePath = QFile::encodeName(sourcePath);
+        const auto encodedAliasPath = QFile::encodeName(aliasPath);
+        QCOMPARE(::link(encodedSourcePath.constData(), encodedAliasPath.constData()), 0);
+
+        error.clear();
+        QVERIFY(!FileSystem::uncheckedRenameReplace(sourcePath, aliasPath, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        QCOMPARE(source.readAll(), originalBytes);
+        QFile alias(aliasPath);
+        QVERIFY(alias.open(QIODevice::ReadOnly));
+        QCOMPARE(alias.readAll(), originalBytes);
+    }
+
+    void testUncheckedRenameReplaceRejectsExistingDirectory()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QDir parent(directory.path());
+        QVERIFY(parent.mkdir(u"source"_s));
+        QVERIFY(parent.mkdir(u"destination"_s));
+        const auto sourcePath = parent.filePath(u"source"_s);
+        const auto destinationPath = parent.filePath(u"destination"_s);
+        QFile sourceMarker(QDir(sourcePath).filePath(u"marker"_s));
+        QVERIFY(sourceMarker.open(QIODevice::WriteOnly));
+        sourceMarker.close();
+
+        QString error;
+        QVERIFY(!FileSystem::uncheckedRenameReplace(sourcePath, destinationPath, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(QFileInfo::exists(sourceMarker.fileName()));
+        QVERIFY(QFileInfo(destinationPath).isDir());
+        QVERIFY(!QFileInfo::exists(QDir(destinationPath).filePath(u"marker"_s)));
+    }
+
     void testSetFolderPermissionsExistingDirectory_data()
     {
         constexpr auto perms_0555 =
