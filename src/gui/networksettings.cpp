@@ -170,7 +170,8 @@ void NetworkSettings::loadBWLimitSettings()
     const auto useUploadLimit = static_cast<std::underlying_type_t<Account::AccountNetworkTransferLimitSetting>>(_account->uploadLimitSetting());
     const auto uploadLimit = _account->uploadLimit();
 
-    if (useDownloadLimit >= 1) {
+    // A saved manual limit of zero was treated as unlimited by the sync engine.
+    if (useDownloadLimit >= 1 && downloadLimit > 0) {
         _ui->downloadLimitRadioButton->setChecked(true);
     } else {
         _ui->noDownloadLimitRadioButton->setChecked(true);

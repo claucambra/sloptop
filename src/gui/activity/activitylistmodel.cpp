@@ -200,6 +200,13 @@ QVariant ActivityListModel::data(const QModelIndex &index, int role) const
                                                                                      : activity._file;
         if (!fileName.isEmpty()) {
             const auto folder = FolderMan::instance()->folder(activity._folder);
+            if (activity._type == Activity::SyncFileItemType
+                && !activity.isSyncIssue()
+                && !activity._folder.isEmpty()
+                && !folder) {
+                // A completed sync item stores a path relative to its original sync folder.
+                return QString();
+            }
 
             const QString relPath = folder ? folder->remotePathTrailingSlash() + fileName
                                            : fileName;
@@ -880,7 +887,17 @@ void ActivityListModel::removeActivitiesFromActivityList(const ActivityList &act
     }
 
     const auto shouldRemove = [&activities](const Activity &activity) {
-        return activities.contains(activity);
+        return std::ranges::any_of(activities, [&activity](const Activity &removedActivity) {
+            if (activity != removedActivity) {
+                return false;
+            }
+            if (removedActivity._type == Activity::SyncFileItemType
+                && removedActivity._syncFileItemStatus == SyncFileItem::Conflict) {
+                // Different sync folders can report conflicts with the same relative path and ID.
+                return activity._syncFileItemStatus == SyncFileItem::Conflict && activity._folder == removedActivity._folder;
+            }
+            return true;
+        });
     };
 
     // Remove adjacent rows in one go
