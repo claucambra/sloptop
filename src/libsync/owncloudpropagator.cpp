@@ -134,6 +134,10 @@ static SyncJournalErrorBlacklistRecord createBlacklistEntry(
     entry._file = item._file;
     entry._errorString = item._errorString;
     entry._lastTryModtime = item._modtime;
+    if (item._direction == SyncFileItem::Up && item._type == ItemTypeFile && !item.isEncrypted()
+            && (item._instruction == CSYNC_INSTRUCTION_NEW || item._instruction == CSYNC_INSTRUCTION_SYNC) && item._size >= 0) {
+        entry._lastTryUploadSize = item._size;
+    }
     entry._lastTryEtag = item._etag;
     entry._lastTryTime = Utility::qDateTimeToTime_t(QDateTime::currentDateTimeUtc());
     entry._renameTarget = item._renameTarget;
