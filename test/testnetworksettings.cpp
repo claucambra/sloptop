@@ -11,6 +11,7 @@
 
 #include <QLineEdit>
 #include <QRadioButton>
+#include <QSpinBox>
 #include <QWidget>
 
 #include "account.h"
@@ -72,6 +73,44 @@ private Q_SLOTS:
         
         // The test passes if we reach here without crashing
         QVERIFY(true);
+    }
+
+    void testManualDownloadLimitIsPositiveOrUnlimited_data()
+    {
+        QTest::addColumn<unsigned int>("storedLimit");
+        QTest::newRow("legacy zero") << 0u;
+        QTest::newRow("positive cap") << 80u;
+    }
+
+    void testManualDownloadLimitIsPositiveOrUnlimited()
+    {
+        QFETCH(unsigned int, storedLimit);
+        auto account = Account::create();
+        account->setUrl(QUrl(u"https://example.invalid"_s));
+        account->setDownloadLimitSetting(Account::AccountNetworkTransferLimitSetting::ManualLimit);
+        account->setDownloadLimit(storedLimit);
+        const QSignalSpy modeChanged(account.data(), &Account::downloadLimitSettingChanged);
+        const QSignalSpy limitChanged(account.data(), &Account::downloadLimitChanged);
+
+        NetworkSettings settings(account);
+
+        const auto spinBox = settings.findChild<QSpinBox *>(u"downloadSpinBox"_s);
+        const auto capped = settings.findChild<QRadioButton *>(u"downloadLimitRadioButton"_s);
+        const auto unlimited = settings.findChild<QRadioButton *>(u"noDownloadLimitRadioButton"_s);
+        QVERIFY(spinBox);
+        QVERIFY(capped);
+        QVERIFY(unlimited);
+        QCOMPARE(spinBox->minimum(), 1);
+        QCOMPARE(spinBox->value(), storedLimit == 0 ? 1 : static_cast<int>(storedLimit));
+        QCOMPARE(capped->isChecked(), storedLimit > 0);
+        QCOMPARE(unlimited->isChecked(), storedLimit == 0);
+        QCOMPARE(spinBox->isHidden(), storedLimit == 0);
+
+        // Constructing the page must not rewrite even the legacy value.
+        QCOMPARE(account->downloadLimitSetting(), Account::AccountNetworkTransferLimitSetting::ManualLimit);
+        QCOMPARE(account->downloadLimit(), storedLimit);
+        QCOMPARE(modeChanged.count(), 0);
+        QCOMPARE(limitChanged.count(), 0);
     }
 
     void testEnforcedProxyFieldsDisableOnlyTheirControls_data()
