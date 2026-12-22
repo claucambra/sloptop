@@ -1228,19 +1228,23 @@ private Q_SLOTS:
         });
         auto *const folderMan = FolderMan::instance();
         folderMan->setSyncEnabled(false);
-        auto *const folder = folderMan->addFolder(&fakeServer.accountState(), folderDefinition(localDir.path()));
+        auto definition = folderDefinition(localDir.path());
+        definition.targetPath.clear();
+        auto *const folder = folderMan->addFolder(&fakeServer.accountState(), definition);
         QVERIFY(folder);
         QVERIFY(folder->canSync());
 
         const auto failedFile = u"a-failed.txt"_s;
         const auto heldFile = u"z-held.txt"_s;
         bool interruptedRun = false;
+        int seededServiceUnavailableReplies = 0;
         int heldRequests = 0;
         fakeServer.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
             const auto path = getFilePathFromUrl(request.url());
             const bool rootListing = request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray() == "PROPFIND"
                 && request.rawHeader("Depth") == "1" && path.isEmpty();
             if (!interruptedRun && rootListing) {
+                ++seededServiceUnavailableReplies;
                 return new FakeErrorReply(operation, request, this, 503);
             }
             const bool download = operation == QNetworkAccessManager::GetOperation;
@@ -1263,6 +1267,7 @@ private Q_SLOTS:
         folder->prepareToSync();
         folder->startSync();
         QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(seededServiceUnavailableReplies, 1);
         QCOMPARE(folder->syncResult().status(), SyncResult::Error);
         QCOMPARE(folder->consecutiveFailingSyncs(), 1);
 
