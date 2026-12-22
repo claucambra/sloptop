@@ -9,6 +9,7 @@
 
 #include <QtTest>
 
+#include <QDir>
 #include <QGuiApplication>
 #include <QQuickWindow>
 #include <QScopeGuard>
@@ -99,6 +100,65 @@ private Q_SLOTS:
     }
 
 #ifndef Q_OS_MACOS
+    void testRecentActivityKeepsRemovedFolderHistoryWithoutLocalPath()
+    {
+        using namespace Qt::StringLiterals;
+
+        const QTemporaryDir originalRoot;
+        const QTemporaryDir remainingRoot;
+        QVERIFY(originalRoot.isValid());
+        QVERIFY(remainingRoot.isValid());
+        QVERIFY(QDir(originalRoot.path()).mkpath(u"remaining/report"_s));
+        QVERIFY(QDir(remainingRoot.path()).mkpath(u"report"_s));
+
+        const auto accountState = _helper.firstFolder()->accountState();
+        const auto folderMan = FolderMan::instance();
+        auto originalDefinition = folderDefinition(originalRoot.path());
+        originalDefinition.targetPath = u"/original"_s;
+        originalDefinition.paused = true;
+        auto originalFolder = folderMan->addFolder(accountState, originalDefinition);
+        QVERIFY(originalFolder);
+        const auto removeOriginal = qScopeGuard([&] {
+            if (originalFolder) {
+                folderMan->removeFolder(originalFolder);
+            }
+        });
+
+        auto remainingDefinition = folderDefinition(remainingRoot.path());
+        remainingDefinition.targetPath = u"/remaining"_s;
+        remainingDefinition.paused = true;
+        const auto remainingFolder = folderMan->addFolder(accountState, remainingDefinition);
+        QVERIFY(remainingFolder);
+        const auto removeRemaining = qScopeGuard([&] { folderMan->removeFolder(remainingFolder); });
+
+        Activity activity;
+        activity._type = Activity::SyncFileItemType;
+        activity._syncFileItemStatus = SyncFileItem::Success;
+        activity._dateTime = QDateTime::currentDateTime();
+        activity._objectType = u"files"_s;
+        activity._message = u"Synced report"_s;
+        activity._accName = accountState->account()->displayName();
+        activity._link = accountState->account()->url();
+        activity._folder = originalFolder->alias();
+        activity._file = u"remaining/report"_s;
+
+        ActivityListModel model(accountState);
+        model.addSyncFileItemToActivityList(activity);
+        QCOMPARE(model.rowCount(), 1);
+        const auto index = model.index(0, 0);
+        QCOMPARE(model.data(index, ActivityListModel::OpenablePathRole).toString(),
+            originalFolder->cleanPath() + u"/remaining/report"_s);
+        QCOMPARE(model.recentActivityPreviewData().size(), 1);
+
+        folderMan->removeFolder(originalFolder);
+        originalFolder = nullptr;
+
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.recentActivityPreviewData().size(), 1);
+        QVERIFY(model.data(index, ActivityListModel::OpenablePathRole).toString().isEmpty());
+        QCOMPARE(model.data(index, ActivityListModel::LinkRole).toUrl(), activity._link);
+    }
+
     void testRemovedFolderErrorDoesNotBlockRemainingFolderSuccess()
     {
         using namespace Qt::StringLiterals;
