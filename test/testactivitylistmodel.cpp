@@ -627,6 +627,43 @@ private Q_SLOTS:
         QCOMPARE(model->recentActivityPreviewData().first().toMap().value(u"activityIndex"_s).toInt(), 0);
     }
 
+    void testCopyableSyncFileErrorPathKeepsOriginalText()
+    {
+        const QString path = u"Résumé/资料/"_s + QString(270, u'界') + u".txt"_s;
+        for (const auto status : {OCC::SyncFileItem::FileNameInvalid, OCC::SyncFileItem::NormalError, OCC::SyncFileItem::Success}) {
+            const auto model = testingALM();
+            auto item = testSyncFileItemActivity;
+            item._objectType = u"files"_s;
+            item._message = path;
+            item._file = u"replacement-name.txt"_s;
+            item._subject = u"Filename is too long."_s;
+            item._syncFileItemStatus = status;
+            if (status == OCC::SyncFileItem::Success) {
+                model->addSyncFileItemToActivityList(item);
+            } else {
+                model->addErrorToActivityList(item, OCC::ActivityListModel::ErrorType::SyncError);
+            }
+
+            QCOMPARE(model->rowCount(), 1);
+            QCOMPARE(model->data(model->index(0, 0), OCC::ActivityListModel::CopyableSyncFileErrorPathRole).toString(),
+                status == OCC::SyncFileItem::Success ? QString{} : path);
+        }
+    }
+
+    void testCopyableSyncFileErrorPathExcludesGenericSyncErrors()
+    {
+        const auto model = testingALM();
+        auto error = testSyncFileItemActivity;
+        error._objectType.clear();
+        error._file.clear();
+        error._message = u"Could not complete sync."_s;
+        error._syncFileItemStatus = OCC::SyncFileItem::NormalError;
+        model->addErrorToActivityList(error, OCC::ActivityListModel::ErrorType::SyncError);
+
+        QCOMPARE(model->rowCount(), 1);
+        QVERIFY(model->data(model->index(0, 0), OCC::ActivityListModel::CopyableSyncFileErrorPathRole).toString().isEmpty());
+    }
+
     // The next sync removes the ignored files of the previous sync before reporting them again
     void testRemoveActivities_manyIgnoredFiles_benchmark()
     {

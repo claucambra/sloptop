@@ -23,6 +23,7 @@ ListModel {
                 activity: {},
                 activityIndex: index,
                 conversationToken: "",
+                copyableSyncFileErrorPath: "",
                 dateTime: "",
                 displayActions: false,
                 displayLocation: "",

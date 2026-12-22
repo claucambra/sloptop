@@ -76,6 +76,7 @@ public:
         ActivityRole,
         ActivityIntegrationRole,
         PreviewTimestampRole,
+        CopyableSyncFileErrorPathRole,
     };
     Q_ENUM(DataRole)
 
@@ -124,6 +125,7 @@ public Q_SLOTS:
     void slotTriggerDefaultAction(const int activityIndex);
     void slotTriggerAction(const int activityIndex, const int actionIndex);
     void slotTriggerDismiss(const int activityIndex);
+    void slotCopySyncFileErrorPath(int activityIndex) const;
 
     /**
      * @brief Sends a Talk reply for an activity.
