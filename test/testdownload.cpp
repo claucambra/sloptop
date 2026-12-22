@@ -272,6 +272,86 @@ private Q_SLOTS:
         QCOMPARE(finalFile.readAll(), replacementContent);
     }
 
+    void testLocalEditDuringDownloadPreservesExistingFile()
+    {
+        const auto path = u"existing-file"_s;
+        const QByteArray originalBytes(64, 'A');
+        const QByteArray remoteBytes(64, 'B');
+        const QByteArray localEdit("D");
+        QList<QByteArray> ranges;
+        bool appended = false;
+        FakeFolder fakeFolder{ FileInfo{} };
+        const auto initialTime = QDateTime::currentDateTimeUtc().addDays(-2);
+        fakeFolder.remoteModifier().insert(path, originalBytes.size(), 'A');
+        fakeFolder.remoteModifier().setModTime(path, initialTime);
+        QVERIFY(fakeFolder.syncOnce());
+
+        const QDir localDirectory(fakeFolder.localPath());
+        const auto localPath = localDirectory.filePath(path);
+        const auto readBytes = [](const QString &filePath) {
+            QFile file(filePath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(readBytes(localPath), originalBytes);
+        SyncJournalFileRecord originalRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &originalRecord));
+        QVERIFY(originalRecord.isValid());
+        QVERIFY(!originalRecord._etag.isEmpty());
+
+        fakeFolder.remoteModifier().setContents(path, 'B');
+        fakeFolder.remoteModifier().setModTime(path, initialTime.addDays(1));
+        const auto remoteEtag = fakeFolder.remoteModifier().find(path)->etag;
+        QVERIFY(remoteEtag != originalRecord._etag);
+
+        int scheduledDownloads = 0;
+        QObject observationContext;
+        auto &engine = fakeFolder.syncEngine();
+        connect(&engine, &SyncEngine::aboutToPropagate, &observationContext, [&](const SyncFileItemVector &items) {
+            for (const auto &item : items) {
+                if (item->destination() == path && item->_direction == SyncFileItem::Down && item->_instruction == CSYNC_INSTRUCTION_SYNC) {
+                    ++scheduledDownloads;
+                }
+            }
+        });
+        QSignalSpy completed(&engine, &SyncEngine::itemCompleted);
+        QSignalSpy finished(&engine, &SyncEngine::finished);
+        fakeFolder.setServerOverride([&, localPath](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation == QNetworkAccessManager::GetOperation && getFilePathFromUrl(request.url()) == path) {
+                ranges.append(request.rawHeader("Range"));
+                if (ranges.size() == 1) {
+                    // Discovery already recorded the original local state, but the GET has not delivered its body.
+                    QFile file(localPath);
+                    appended = file.open(QIODevice::Append) && file.write(localEdit) == localEdit.size() && file.flush();
+                }
+            }
+            return nullptr;
+        });
+
+        QVERIFY(syncFinishesInTime(fakeFolder));
+        QVERIFY(appended);
+        QCOMPARE(scheduledDownloads, 1);
+        QCOMPARE(ranges, (QList<QByteArray>{ QByteArray() }));
+        QCOMPARE(completed.count(), 1);
+        const auto item = getItem(completed, path);
+        QVERIFY(item);
+        QCOMPARE(item->_status, SyncFileItem::SoftError);
+        QCOMPARE(item->_errorString, u"File has changed since discovery"_s);
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.first().first().toBool(), false);
+        QCOMPARE(engine.isAnotherSyncNeeded(), ImmediateFollowUp);
+
+        QCOMPARE(readBytes(localPath), originalBytes + localEdit);
+        SyncJournalFileRecord retainedRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &retainedRecord));
+        QVERIFY(retainedRecord.isValid());
+        QCOMPARE(retainedRecord._etag, originalRecord._etag);
+        const auto staged = fakeFolder.syncJournal().getDownloadInfo(path);
+        QVERIFY(staged._valid);
+        QVERIFY(!staged._tmpfile.isEmpty());
+        QCOMPARE(staged._etag, remoteEtag);
+        QCOMPARE(readBytes(localDirectory.filePath(staged._tmpfile)), remoteBytes);
+    }
+
     void testRetryAfterRemoteHostClosed_data()
     {
         QTest::addColumn<bool>("afterBody");
