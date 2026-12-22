@@ -16,6 +16,8 @@
 #include "syncengine.h"
 #include "vfs/cfapi/cfapiwrapper.h"
 
+#include <QProcess>
+#include <QScopeGuard>
 #include <QtTest>
 
 using namespace Qt::StringLiterals;
@@ -1640,6 +1642,78 @@ private Q_SLOTS:
         QCOMPARE(completeSpy.findItem("A")->_instruction, CSYNC_INSTRUCTION_NONE);
 
         verifyFolderState();
+    }
+
+    void testFailedPlaceholderListingCanBeRetried()
+    {
+        FakeFolder folder{FileInfo{}};
+        setupVfs(folder);
+        folder.remoteModifier().mkdir("A");
+        folder.remoteModifier().insert("A/child.txt");
+        QVERIFY(folder.syncOnce());
+
+        const auto directoryPath = folder.localPath() + u"A"_s;
+        const auto initialState = placeholderState(directoryPath);
+        QVERIFY(initialState != CF_PLACEHOLDER_STATE_INVALID);
+        QVERIFY(initialState & CF_PLACEHOLDER_STATE_PARTIALLY_ON_DISK);
+        QCOMPARE(dbRecord(folder, "A")._type, ItemTypeVirtualDirectory);
+        QVERIFY(!dbRecord(folder, "A/child.txt").isValid());
+
+        bool failListing = true;
+        int listingRequests = 0;
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            const auto path = getFilePathFromUrl(request.url());
+            if (request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray() != "PROPFIND" || (path != u"A"_s && path != u"A/"_s)) {
+                return nullptr;
+            }
+            ++listingRequests;
+            if (failListing) {
+                return new FakeErrorReply(operation, request, this, 503);
+            }
+            return nullptr;
+        });
+        const auto resetServerOverride = qScopeGuard([&folder] { folder.setServerOverride({}); });
+
+        // CFAPI ignores enumeration from the provider's own PID. Have a separate
+        // process enumerate its working directory, without interpolating a path into cmd.
+        QProcess enumerator;
+        enumerator.setWorkingDirectory(QDir::toNativeSeparators(directoryPath));
+        enumerator.setProgram(qEnvironmentVariable("ComSpec", "cmd.exe"));
+        enumerator.setArguments({u"/d"_s, u"/c"_s, u"dir"_s, u"/b"_s, u"/a"_s});
+        const auto cleanupEnumerator = qScopeGuard([&enumerator] {
+            if (enumerator.state() != QProcess::NotRunning) {
+                enumerator.kill();
+                enumerator.waitForFinished(1000);
+            }
+        });
+
+        QSignalSpy enumerationFinished(&enumerator, &QProcess::finished);
+        enumerator.start();
+        // Keep the provider event loop moving while the external process waits for CFAPI.
+        QTRY_COMPARE_WITH_TIMEOUT(enumerationFinished.size(), 1, 15'000);
+        QVERIFY(listingRequests > 0);
+        const auto failedListingRequests = listingRequests;
+        const auto failedState = placeholderState(directoryPath);
+        QVERIFY(failedState != CF_PLACEHOLDER_STATE_INVALID);
+        QVERIFY(failedState & CF_PLACEHOLDER_STATE_PARTIALLY_ON_DISK);
+        QCOMPARE(dbRecord(folder, "A")._type, ItemTypeVirtualDirectory);
+        QVERIFY(!dbRecord(folder, "A/child.txt").isValid());
+
+        // Do not run a normal sync between requests: the retry must populate via CFAPI.
+        enumerator.readAllStandardOutput();
+        enumerationFinished.clear();
+        failListing = false;
+        enumerator.start();
+        QTRY_COMPARE_WITH_TIMEOUT(enumerationFinished.size(), 1, 15'000);
+        QCOMPARE(enumerator.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(enumerator.exitCode(), 0);
+        QVERIFY(listingRequests > failedListingRequests);
+        QVERIFY(enumerator.readAllStandardOutput().contains("child.txt"));
+        QTRY_COMPARE_WITH_TIMEOUT(dbRecord(folder, "A")._type, ItemTypeDirectory, 5000);
+        const auto state = placeholderState(directoryPath);
+        QVERIFY(state & CF_PLACEHOLDER_STATE_PLACEHOLDER);
+        QVERIFY(!(state & CF_PLACEHOLDER_STATE_PARTIALLY_ON_DISK));
+        QCOMPARE(dbRecord(folder, "A/child.txt")._type, ItemTypeVirtualFile);
     }
 
     void testRemoteTypeChangeExistingLocalMustGetRemoved()
