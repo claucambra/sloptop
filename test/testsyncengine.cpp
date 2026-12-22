@@ -20,6 +20,7 @@
 #include "syncengine.h"
 #include "syncoptions.h"
 
+#include <QCryptographicHash>
 #include <QFile>
 #include <QSaveFile>
 #include <QtTest>
@@ -1248,6 +1249,82 @@ private Q_SLOTS:
 
         fakeFolder.account()->setServerVersion(prevServerVersion);
         // End Test mismatch recalculation-----------------------------------------------------------------------------------
+    }
+
+    void testChecksumMismatchKeepsExistingDownloadUntilRetry()
+    {
+        QObject replyOwner;
+        FakeFolder fakeFolder{ FileInfo{} };
+        const auto path = u"existing-file"_s;
+        constexpr auto fileSize = qsizetype{ 16 };
+        const QByteArray initialContent(fileSize, 'A');
+        const QByteArray newContent(fileSize, 'B');
+        const auto initialTime = QDateTime::currentDateTimeUtc().addDays(-2);
+        const auto serverVersionWithoutRecalculation = fakeFolder.account()->checksumRecalculateServerVersionMinSupportedMajor() - 1;
+        fakeFolder.account()->setServerVersion(QStringLiteral("%1.0.0").arg(serverVersionWithoutRecalculation));
+        QVERIFY(!fakeFolder.account()->isChecksumRecalculateRequestSupported());
+        fakeFolder.remoteModifier().insert(path, fileSize, 'A');
+        fakeFolder.remoteModifier().setModTime(path, initialTime);
+        QVERIFY(fakeFolder.syncOnce());
+        SyncJournalFileRecord initialRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &initialRecord));
+        QVERIFY(initialRecord.isValid());
+        const QDir localDirectory(fakeFolder.localPath());
+        const auto localPath = localDirectory.filePath(path);
+        const auto readLocalFile = [&localPath]() {
+            QFile file(localPath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(readLocalFile(), initialContent);
+
+        fakeFolder.remoteModifier().setContents(path, 'B');
+        fakeFolder.remoteModifier().setModTime(path, initialTime.addDays(1));
+        const auto newEtag = fakeFolder.remoteModifier().find(path)->etag;
+        QVERIFY(newEtag != initialRecord._etag);
+        const auto initialDigest = QCryptographicHash::hash(initialContent, QCryptographicHash::Sha1).toHex();
+        const auto newDigest = QCryptographicHash::hash(newContent, QCryptographicHash::Sha1).toHex();
+        QVERIFY(initialDigest != newDigest);
+        QByteArray advertisedChecksum = "SHA1:" + initialDigest;
+        QList<QByteArray> ranges;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation != QNetworkAccessManager::GetOperation || getFilePathFromUrl(request.url()) != path) {
+                return nullptr;
+            }
+            ranges.append(request.rawHeader("Range"));
+            auto *reply = new FakeGetReply(fakeFolder.remoteModifier(), operation, request, &replyOwner);
+            reply->setRawHeader(OCC::checkSumHeaderC, advertisedChecksum);
+            return reply;
+        });
+
+        ItemCompletedSpy completed(fakeFolder);
+        QVERIFY(!fakeFolder.syncOnce());
+        QCOMPARE(ranges, (QList<QByteArray>{ QByteArray() }));
+        const auto rejectedItem = completed.findItem(path);
+        QVERIFY(rejectedItem);
+        QCOMPARE(rejectedItem->_status, SyncFileItem::SoftError);
+        QVERIFY(rejectedItem->_errorString.contains(u"The downloaded file does not match the checksum"_s));
+        QVERIFY(rejectedItem->_errorString.contains(QString::fromLatin1(initialDigest)));
+        QVERIFY(rejectedItem->_errorString.contains(QString::fromLatin1(newDigest)));
+        QCOMPARE(fakeFolder.syncEngine().isAnotherSyncNeeded(), ImmediateFollowUp);
+        QCOMPARE(readLocalFile(), initialContent);
+        SyncJournalFileRecord retainedRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &retainedRecord));
+        QVERIFY(retainedRecord.isValid());
+        QCOMPARE(retainedRecord._etag, initialRecord._etag);
+        const auto rejectedDownload = fakeFolder.syncJournal().getDownloadInfo(path);
+        QVERIFY(rejectedDownload._valid);
+        QVERIFY(!rejectedDownload._tmpfile.isEmpty());
+        QVERIFY(!QFile::exists(localDirectory.filePath(rejectedDownload._tmpfile)));
+
+        advertisedChecksum = "SHA1:" + newDigest;
+        QVERIFY(fakeFolder.syncOnce());
+        QCOMPARE(ranges, (QList<QByteArray>{ QByteArray(), QByteArray() }));
+        QCOMPARE(fakeFolder.remoteModifier().find(path)->etag, newEtag);
+        QCOMPARE(readLocalFile(), newContent);
+        SyncJournalFileRecord updatedRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &updatedRecord));
+        QVERIFY(updatedRecord.isValid());
+        QCOMPARE(updatedRecord._etag, newEtag);
     }
 
     // Tests the behavior of invalid filename detection
