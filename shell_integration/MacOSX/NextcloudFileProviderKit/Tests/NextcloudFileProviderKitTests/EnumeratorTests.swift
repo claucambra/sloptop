@@ -1356,6 +1356,21 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(quiet.changedItems.map(\.itemIdentifier.rawValue), [], "The system already has the whole page.")
         XCTAssertEqual(quiet.deletedItemIdentifiers, [])
 
+        let incomingKey = try XCTUnwrap(String(data: anchor.rawValue, encoding: .utf8))
+        let containerKey = NSFileProviderItemIdentifier.workingSet.rawValue
+        await waitForAcknowledgement("The first pass releases its durable change delivery session.") {
+            do {
+                return try Self.dbManager.changeDeliverySession(forContinuationKey: incomingKey, containerKey: containerKey) == nil
+            } catch {
+                return false
+            }
+        }
+        guard try Self.dbManager.changeDeliverySession(forContinuationKey: incomingKey, containerKey: containerKey) == nil else {
+            XCTFail("Cannot reuse the incoming anchor while the first delivery session is still active.")
+            return
+        }
+
+        let readsBeforeChange = remoteInterface.readOperationCount
         remoteItemA.versionIdentifier = "CHANGED"
         let afterChange = try Enumerator(
             enumeratedItemIdentifier: .workingSet,
@@ -1366,6 +1381,7 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
         )
         let changed = MockChangeObserver(enumerator: afterChange)
         try await changed.enumerateChanges(from: anchor)
+        XCTAssertGreaterThan(remoteInterface.readOperationCount, readsBeforeChange, "The second pass must scan rather than replay the quiet batch.")
         XCTAssertNil(changed.error)
         XCTAssertEqual(changed.changedItems.map(\.itemIdentifier.rawValue), [remoteItemA.identifier])
     }
