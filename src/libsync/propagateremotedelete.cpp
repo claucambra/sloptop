@@ -127,7 +127,10 @@ void PropagateRemoteDelete::slotDeleteJobFinished()
         return;
     }
 
-    propagator()->_journal->commit("Remote Remove");
+    if (!propagator()->_journal->commit("Remote Remove")) {
+        done(SyncFileItem::NormalError, tr("Could not save the removal of %1 to the local sync journal").arg(_item->_originalFile), ErrorCategory::GenericError);
+        return;
+    }
 
     done(SyncFileItem::Success, {}, ErrorCategory::NoError);
 }
