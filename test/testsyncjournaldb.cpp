@@ -986,6 +986,85 @@ private Q_SLOTS:
         QCOMPARE(genericErrors, 1);
     }
 
+    void testRemoteRemoveFailsWhenJournalCommitRollsBack()
+    {
+        FakeFolder folder{FileInfo::A12_B12_C12_S12()};
+        const auto path = u"A/a1"_s;
+        auto &journal = folder.syncJournal();
+        SyncJournalFileRecord recordBefore;
+        QVERIFY(journal.getFileRecord(path, &recordBefore));
+        QVERIFY(recordBefore.isValid());
+
+        auto *const connection = journal._db.sqliteDb();
+        QVERIFY(connection);
+        sqlite3_stmt *rowQuery = nullptr;
+        QCOMPARE(sqlite3_prepare_v2(connection, "SELECT rowid FROM metadata WHERE path = 'A/a1'", -1, &rowQuery, nullptr), SQLITE_OK);
+        const auto rowResult = sqlite3_step(rowQuery);
+        const auto rowId = rowResult == SQLITE_ROW ? sqlite3_column_int64(rowQuery, 0) : 0;
+        sqlite3_finalize(rowQuery);
+        QCOMPARE(rowResult, SQLITE_ROW);
+
+        struct JournalProbe
+        {
+            sqlite3_int64 rowId;
+            int deleteRequests = 0;
+            int rejectedCommits = 0;
+            bool rejectNextCommit = false;
+        } probe{rowId};
+
+        folder.localModifier().remove(path);
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            const bool isDelete = operation == QNetworkAccessManager::DeleteOperation
+                || request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray() == QByteArrayLiteral("DELETE");
+            if (isDelete && getFilePathFromUrl(request.url()) == path) {
+                ++probe.deleteRequests;
+            }
+            return nullptr;
+        });
+
+        sqlite3_update_hook(connection,
+            [](void *context, int operation, const char *, const char *table, sqlite3_int64 updatedRowId) {
+                auto &state = *static_cast<JournalProbe *>(context);
+                if (state.deleteRequests == 1 && operation == SQLITE_DELETE && qstrcmp(table, "metadata") == 0 && updatedRowId == state.rowId
+                    && state.rejectedCommits == 0) {
+                    state.rejectNextCommit = true;
+                }
+            },
+            &probe);
+        sqlite3_commit_hook(connection,
+            [](void *context) {
+                auto &state = *static_cast<JournalProbe *>(context);
+                if (!std::exchange(state.rejectNextCommit, false)) {
+                    return 0;
+                }
+                ++state.rejectedCommits;
+                return 1;
+            },
+            &probe);
+
+        ItemCompletedSpy completed(folder);
+        const auto success = folder.syncOnce();
+        folder.setServerOverride({});
+        if (auto *const currentConnection = journal._db.sqliteDb()) {
+            sqlite3_commit_hook(currentConnection, nullptr, nullptr);
+            sqlite3_update_hook(currentConnection, nullptr, nullptr);
+        }
+
+        QCOMPARE(probe.deleteRequests, 1);
+        QCOMPARE(probe.rejectedCommits, 1);
+        const auto item = completed.findItem(path);
+        QVERIFY(item);
+        QCOMPARE(item->_httpErrorCode, 204);
+        QCOMPARE(item->_status, SyncFileItem::NormalError);
+        QVERIFY(!success);
+        QVERIFY(!folder.remoteModifier().find(path));
+
+        SyncJournalFileRecord recordAfter;
+        QVERIFY(journal.getFileRecord(path, &recordAfter));
+        QVERIFY(recordAfter.isValid());
+        QCOMPARE(recordAfter._etag, recordBefore._etag);
+    }
+
 private:
     SyncJournalDb _db;
 };
