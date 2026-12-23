@@ -401,7 +401,7 @@ private Q_SLOTS:
         FakeFolder fakeFolder{FileInfo{}};
         auto &remote = fakeFolder.remoteModifier();
         const auto folder = u"A/B"_s;
-        const auto upload = folder + u"/new-local.txt"_s;
+        const QString upload = folder + u"/new-local.txt"_s;
         constexpr qint64 fileSize = 64;
 
         remote.mkdir(u"A"_s);
