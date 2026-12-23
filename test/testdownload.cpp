@@ -352,6 +352,94 @@ private Q_SLOTS:
         QCOMPARE(readBytes(localDirectory.filePath(staged._tmpfile)), remoteBytes);
     }
 
+    void testRestoredRemoteVersionKeepsActualJournalSize()
+    {
+        class RestoredVersionReply : public FakeGetReply
+        {
+        public:
+            RestoredVersionReply(FileInfo &remote, QNetworkAccessManager::Operation operation, const QNetworkRequest &request,
+                QObject *parent, const QDateTime &modTime)
+                : FakeGetReply(remote, operation, request, parent)
+            {
+                setHeader(QNetworkRequest::LastModifiedHeader, modTime);
+                setRawHeader("OC-Checksum", contentCSha1Checksum);
+            }
+        };
+
+        const auto path = u"restored-file"_s;
+        const QByteArray originalBytes(4, 'C');
+        const auto originalMtime = QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch()).addDays(-2);
+        QObject replyOwner;
+        FakeFolder fakeFolder{FileInfo{}};
+        auto &remote = fakeFolder.remoteModifier();
+        remote.insert(path, originalBytes.size(), 'C');
+        remote.setModTime(path, originalMtime);
+        QVERIFY(fakeFolder.syncOnce());
+
+        SyncJournalFileRecord originalRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &originalRecord));
+        QVERIFY(originalRecord.isValid());
+        QCOMPARE(originalRecord._fileSize, qint64(originalBytes.size()));
+
+        remote.appendByte(path);
+        remote.setModTime(path, originalMtime.addDays(1));
+        const auto listedEtag = remote.find(path)->etag;
+        const auto listedSize = remote.find(path)->size;
+        QVERIFY(listedEtag != originalRecord._etag);
+        QVERIFY(listedSize != originalRecord._fileSize);
+
+        int downloads = 0;
+        QByteArray requestedRange;
+        QByteArray restoredEtag;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation != QNetworkAccessManager::GetOperation || getFilePathFromUrl(request.url()) != path) {
+                return nullptr;
+            }
+            ++downloads;
+            requestedRange = request.rawHeader("Range");
+            // Discovery listed a larger version. Restore the old contents before answering the GET.
+            remote.setModTime(path, originalMtime);
+            auto *restored = remote.find(path);
+            restored->size = originalBytes.size();
+            restoredEtag = restored->etag;
+            return new RestoredVersionReply(remote, operation, request, &replyOwner, originalMtime);
+        });
+
+        qint64 scheduledSize = -1;
+        QObject observationContext;
+        auto &engine = fakeFolder.syncEngine();
+        connect(&engine, &SyncEngine::aboutToPropagate, &observationContext, [&](const SyncFileItemVector &items) {
+            for (const auto &item : items) {
+                if (item->destination() == path && item->_direction == SyncFileItem::Down && item->_instruction == CSYNC_INSTRUCTION_SYNC) {
+                    scheduledSize = item->_size;
+                }
+            }
+        });
+        QSignalSpy completed(&engine, &SyncEngine::itemCompleted);
+        QVERIFY(fakeFolder.syncOnce());
+        QCOMPARE(scheduledSize, listedSize);
+        QCOMPARE(downloads, 1);
+        QVERIFY(requestedRange.isEmpty());
+        QVERIFY(restoredEtag != listedEtag);
+        QVERIFY(restoredEtag != originalRecord._etag);
+
+        const auto item = getItem(completed, path);
+        QVERIFY(item);
+        QCOMPARE(item->_status, SyncFileItem::Success);
+        QCOMPARE(item->_checksumHeader, QByteArray(contentCSha1Checksum));
+
+        QFile localFile(QDir(fakeFolder.localPath()).filePath(path));
+        QVERIFY(localFile.open(QIODevice::ReadOnly));
+        QCOMPARE(localFile.readAll(), originalBytes);
+
+        SyncJournalFileRecord restoredRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &restoredRecord));
+        QVERIFY(restoredRecord.isValid());
+        QCOMPARE(restoredRecord._etag, restoredEtag);
+        QCOMPARE(restoredRecord._modtime, originalRecord._modtime);
+        QCOMPARE(restoredRecord._fileSize, qint64(originalBytes.size()));
+    }
+
     void testRetryAfterRemoteHostClosed_data()
     {
         QTest::addColumn<bool>("afterBody");
