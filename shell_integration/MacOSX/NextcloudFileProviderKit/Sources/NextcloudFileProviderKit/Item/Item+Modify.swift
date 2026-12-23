@@ -577,6 +577,24 @@ public extension Item {
             )
         }
 
+        // An upgrade refresh uses lastUsedDate to request the current item snapshot,
+        // not to exclude an existing server file or alter its contents.
+        if sourceIsExcluded,
+           changedFields == .lastUsedDate,
+           newContents == nil,
+           itemTarget.itemIdentifier == itemIdentifier,
+           itemTarget.filename == filename,
+           itemTarget.parentItemIdentifier == parentItemIdentifier,
+           !metadata.directory,
+           !metadata.deleted,
+           !metadata.isTrashed,
+           !metadata.isAtHoldingPath,
+           metadata.status == Status.normal.rawValue,
+           !metadata.etag.isEmpty
+        {
+            return (modifiedItem, nil)
+        }
+
         guard !sourceIsExcluded else {
             logger.info("File is in the ignore list. Any follow-up provider deletion will have no remote effect.", [.item: modifiedItem.itemIdentifier, .name: modifiedItem.filename])
 

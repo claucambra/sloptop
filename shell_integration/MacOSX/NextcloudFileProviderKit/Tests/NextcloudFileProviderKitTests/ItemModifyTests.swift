@@ -3092,6 +3092,112 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         )
     }
 
+    func testLastUsedDateRefreshKeepsExistingIgnoredFile() async throws {
+        let file = MockRemoteItem(
+            identifier: "ignored-refresh-id",
+            versionIdentifier: "ignored-refresh-etag",
+            name: "foo.tex~",
+            remotePath: Self.account.davFilesUrl + "/foo.tex~",
+            data: Data([1, 2, 3]),
+            account: Self.account.ncKitAccount,
+            username: Self.account.username,
+            userId: Self.account.id,
+            serverUrl: Self.account.serverUrl
+        )
+        file.parent = rootItem
+        rootItem.children = [file]
+        let remote = MockRemoteInterface(account: Self.account, rootItem: rootItem, rootTrashItem: rootTrashItem)
+        let metadata = file.toItemMetadata(account: Self.account)
+        Self.dbManager.addItemMetadata(metadata)
+        let before = try XCTUnwrap(Self.dbManager.itemMetadata(ocId: metadata.ocId))
+        let item = Item(
+            metadata: before,
+            parentItemIdentifier: .rootContainer,
+            account: Self.account,
+            remoteInterface: remote,
+            dbManager: Self.dbManager
+        )
+        let matcher = IgnoredFilesMatcher(ignoreList: ["*~"], log: FileProviderLogMock())
+        XCTAssertTrue(matcher.isExcluded("foo.tex~"))
+
+        var staleMetadata = before
+        staleMetadata.etag = "stale-cached-etag"
+        let staleTarget = Item(
+            metadata: staleMetadata,
+            parentItemIdentifier: .rootContainer,
+            account: Self.account,
+            remoteInterface: remote,
+            dbManager: Self.dbManager
+        )
+        let (refreshed, error) = await item.modify(
+            itemTarget: staleTarget,
+            changedFields: [.lastUsedDate],
+            contents: nil,
+            ignoredFiles: matcher,
+            dbManager: Self.dbManager
+        )
+
+        XCTAssertNil(error)
+        XCTAssertTrue(refreshed === item)
+        XCTAssertEqual(refreshed?.metadata.etag, before.etag)
+        XCTAssertEqual(refreshed?.itemIdentifier, item.itemIdentifier)
+        XCTAssertEqual(refreshed?.parentItemIdentifier, .rootContainer)
+        XCTAssertEqual(refreshed?.filename, file.name)
+        let after = try XCTUnwrap(Self.dbManager.itemMetadata(ocId: metadata.ocId))
+        XCTAssertEqual(after.remotePath(), before.remotePath())
+        XCTAssertEqual(after.etag, before.etag)
+        XCTAssertEqual(after.syncTime, before.syncTime)
+        XCTAssertEqual(after.status, before.status)
+        XCTAssertEqual(after.deleted, before.deleted)
+        XCTAssertFalse(Self.dbManager.isItemExcludedFromSync(ocId: metadata.ocId))
+        let (_, contentError) = await item.modify(
+            itemTarget: staleTarget,
+            changedFields: [.lastUsedDate, .contents],
+            contents: nil,
+            ignoredFiles: matcher,
+            dbManager: Self.dbManager
+        )
+        XCTAssertEqual(contentError as? NSFileProviderError, NSFileProviderError(.excludedFromSync))
+
+        XCTAssertNil(remote.lastDeleteRemotePath)
+        XCTAssertEqual(remote.uploadOperationCount, 0)
+        XCTAssertEqual(rootItem.children.map(\.identifier), [file.identifier])
+        XCTAssertEqual(file.remotePath, before.remotePath())
+        XCTAssertEqual(file.versionIdentifier, before.etag)
+    }
+
+    func testLastUsedDateRefreshDoesNotRestoreLocalOnlyIgnoredFile() async {
+        var metadata = SendableItemMetadata(
+            ocId: "ignored-local-refresh-id",
+            fileName: "local.tex~",
+            account: Self.account
+        )
+        metadata.etag = ""
+        metadata.uploaded = false
+        Self.dbManager.addItemMetadata(metadata)
+        let remote = MockRemoteInterface(account: Self.account, rootItem: rootItem)
+        let item = Item(
+            metadata: metadata,
+            parentItemIdentifier: .rootContainer,
+            account: Self.account,
+            remoteInterface: remote,
+            dbManager: Self.dbManager
+        )
+        let matcher = IgnoredFilesMatcher(ignoreList: ["*~"], log: FileProviderLogMock())
+        let (_, error) = await item.modify(
+            itemTarget: item,
+            changedFields: [.lastUsedDate],
+            contents: nil,
+            ignoredFiles: matcher,
+            dbManager: Self.dbManager
+        )
+
+        XCTAssertEqual(error as? NSFileProviderError, NSFileProviderError(.excludedFromSync))
+        XCTAssertEqual(remote.uploadOperationCount, 0)
+        XCTAssertNil(remote.lastDeleteRemotePath)
+        XCTAssertFalse(rootItem.children.contains { $0.identifier == metadata.ocId })
+    }
+
     func testModifyDoesNotPropagateIgnoredFile() async {
         let ignoredMatcher = IgnoredFilesMatcher(ignoreList: ["*.bak", "/logs/"], log: FileProviderLogMock())
         let metadata = SendableItemMetadata(
