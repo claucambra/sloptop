@@ -1267,6 +1267,13 @@ int64_t ProcessDirectoryJob::folderBytesAvailable(const SyncFileItemPtr &item, c
 
     qCDebug(lcDisco) << "_dirItem->_folderQuota.bytesAvailable:" << _dirItem->_folderQuota.bytesAvailable;
 
+    // A new local file has no server entry, but its containing folder may have reported fresh quota.
+    if (item->_instruction == CSYNC_INSTRUCTION_NEW && item->_type == ItemTypeFile
+        && !isInsideEncryptedTree() && !item->isEncrypted()
+        && (_folderQuota.bytesAvailable >= 0 || _folderQuota.bytesAvailable == unlimitedFreeSpace)) {
+        return _folderQuota.bytesAvailable;
+    }
+
     SyncJournalFileRecord dirItemDbRecord;
     if (_discoveryData->_statedb->getFileRecord(_dirItem->_file, &dirItemDbRecord) && dirItemDbRecord.isValid()) {
         const auto dirDbBytesAvailable = dirItemDbRecord._folderQuota.bytesAvailable;
