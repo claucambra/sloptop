@@ -1020,10 +1020,13 @@ private Q_SLOTS:
         const QString smallFile("A/smallFile.data");
         fakeFolder.localModifier().insert(smallFile, 100);
 
-        // sync smallFile - size < quota in db => success => update quota in db
+        // The previous upload changed A's ETag, so discovery now reads its zero quota.
+        // The fresh quota takes precedence over the old positive quota in the journal.
         syncSpy.clear();
-        QVERIFY(fakeFolder.syncOnce());
-        QCOMPARE(syncSpy.findItem(smallFile)->_status, SyncFileItem::Status::Success);
+        QVERIFY(!fakeFolder.syncOnce());
+        QCOMPARE(syncSpy.findItem(smallFile)->_status, SyncFileItem::Status::NormalError);
+        QVERIFY(!fakeFolder.remoteModifier().find(smallFile));
+        fakeFolder.localModifier().remove(smallFile);
 
         // create remoteFileA - size > bytes available
         const QString remoteFileA("A/remoteA.data");

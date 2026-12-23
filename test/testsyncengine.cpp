@@ -20,6 +20,7 @@
 #include "syncengine.h"
 #include "syncoptions.h"
 
+#include <QCryptographicHash>
 #include <QFile>
 #include <QSaveFile>
 #include <QtTest>
@@ -268,6 +269,48 @@ private Q_SLOTS:
         QVERIFY(itemDidCompleteSuccessfully(completeSpy, "Z"));
         QVERIFY(itemDidCompleteSuccessfully(completeSpy, "Z/d0"));
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
+    }
+
+    void testCreatedRemoteFolderReportsMetadataFailure()
+    {
+        const auto path = u"new-folder"_s;
+        int mkdirRequests = 0;
+        int metadataRequests = 0;
+        FakeFolder folder{FileInfo{}};
+        folder.localModifier().mkdir(path);
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (getFilePathFromUrl(request.url()) != path) {
+                return nullptr;
+            }
+            const auto verb = request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray();
+            if (verb == "MKCOL") {
+                ++mkdirRequests;
+            } else if (verb == "PROPFIND" && request.rawHeader("Depth") == "0") {
+                ++metadataRequests;
+                return new FakeErrorReply(operation, request, this, 503);
+            }
+            return nullptr;
+        });
+
+        ItemCompletedSpy completed(folder);
+        QVERIFY(!folder.syncOnce());
+        QCOMPARE(mkdirRequests, 1);
+        QCOMPARE(metadataRequests, 1);
+        const auto *const remote = folder.remoteModifier().find(path);
+        QVERIFY(remote);
+        QVERIFY(remote->isDir);
+
+        const auto item = completed.findItem(path);
+        QVERIFY(item);
+        QCOMPARE(item->_status, SyncFileItem::NormalError);
+        QCOMPARE(item->_httpErrorCode, 201);
+        QVERIFY(item->_errorString.contains(u"retrieve metadata"_s));
+        QVERIFY(item->_errorString.contains(path));
+        QVERIFY(item->_errorString.contains(u"HTTP 503"_s));
+
+        SyncJournalFileRecord record;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &record));
+        QVERIFY(!record.isValid());
     }
 
     void testDirUploadWithDelayedAlgorithm() {
@@ -1206,6 +1249,82 @@ private Q_SLOTS:
 
         fakeFolder.account()->setServerVersion(prevServerVersion);
         // End Test mismatch recalculation-----------------------------------------------------------------------------------
+    }
+
+    void testChecksumMismatchKeepsExistingDownloadUntilRetry()
+    {
+        QObject replyOwner;
+        FakeFolder fakeFolder{ FileInfo{} };
+        const auto path = u"existing-file"_s;
+        constexpr auto fileSize = qsizetype{ 16 };
+        const QByteArray initialContent(fileSize, 'A');
+        const QByteArray newContent(fileSize, 'B');
+        const auto initialTime = QDateTime::currentDateTimeUtc().addDays(-2);
+        const auto serverVersionWithoutRecalculation = fakeFolder.account()->checksumRecalculateServerVersionMinSupportedMajor() - 1;
+        fakeFolder.account()->setServerVersion(QStringLiteral("%1.0.0").arg(serverVersionWithoutRecalculation));
+        QVERIFY(!fakeFolder.account()->isChecksumRecalculateRequestSupported());
+        fakeFolder.remoteModifier().insert(path, fileSize, 'A');
+        fakeFolder.remoteModifier().setModTime(path, initialTime);
+        QVERIFY(fakeFolder.syncOnce());
+        SyncJournalFileRecord initialRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &initialRecord));
+        QVERIFY(initialRecord.isValid());
+        const QDir localDirectory(fakeFolder.localPath());
+        const auto localPath = localDirectory.filePath(path);
+        const auto readLocalFile = [&localPath]() {
+            QFile file(localPath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(readLocalFile(), initialContent);
+
+        fakeFolder.remoteModifier().setContents(path, 'B');
+        fakeFolder.remoteModifier().setModTime(path, initialTime.addDays(1));
+        const auto newEtag = fakeFolder.remoteModifier().find(path)->etag;
+        QVERIFY(newEtag != initialRecord._etag);
+        const auto initialDigest = QCryptographicHash::hash(initialContent, QCryptographicHash::Sha1).toHex();
+        const auto newDigest = QCryptographicHash::hash(newContent, QCryptographicHash::Sha1).toHex();
+        QVERIFY(initialDigest != newDigest);
+        QByteArray advertisedChecksum = "SHA1:" + initialDigest;
+        QList<QByteArray> ranges;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation != QNetworkAccessManager::GetOperation || getFilePathFromUrl(request.url()) != path) {
+                return nullptr;
+            }
+            ranges.append(request.rawHeader("Range"));
+            auto *reply = new FakeGetReply(fakeFolder.remoteModifier(), operation, request, &replyOwner);
+            reply->setRawHeader(OCC::checkSumHeaderC, advertisedChecksum);
+            return reply;
+        });
+
+        ItemCompletedSpy completed(fakeFolder);
+        QVERIFY(!fakeFolder.syncOnce());
+        QCOMPARE(ranges, (QList<QByteArray>{ QByteArray() }));
+        const auto rejectedItem = completed.findItem(path);
+        QVERIFY(rejectedItem);
+        QCOMPARE(rejectedItem->_status, SyncFileItem::SoftError);
+        QVERIFY(rejectedItem->_errorString.contains(u"The downloaded file does not match the checksum"_s));
+        QVERIFY(rejectedItem->_errorString.contains(QString::fromLatin1(initialDigest)));
+        QVERIFY(rejectedItem->_errorString.contains(QString::fromLatin1(newDigest)));
+        QCOMPARE(fakeFolder.syncEngine().isAnotherSyncNeeded(), ImmediateFollowUp);
+        QCOMPARE(readLocalFile(), initialContent);
+        SyncJournalFileRecord retainedRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &retainedRecord));
+        QVERIFY(retainedRecord.isValid());
+        QCOMPARE(retainedRecord._etag, initialRecord._etag);
+        const auto rejectedDownload = fakeFolder.syncJournal().getDownloadInfo(path);
+        QVERIFY(rejectedDownload._valid);
+        QVERIFY(!rejectedDownload._tmpfile.isEmpty());
+        QVERIFY(!QFile::exists(localDirectory.filePath(rejectedDownload._tmpfile)));
+
+        advertisedChecksum = "SHA1:" + newDigest;
+        QVERIFY(fakeFolder.syncOnce());
+        QCOMPARE(ranges, (QList<QByteArray>{ QByteArray(), QByteArray() }));
+        QCOMPARE(fakeFolder.remoteModifier().find(path)->etag, newEtag);
+        QCOMPARE(readLocalFile(), newContent);
+        SyncJournalFileRecord updatedRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &updatedRecord));
+        QVERIFY(updatedRecord.isValid());
+        QCOMPARE(updatedRecord._etag, newEtag);
     }
 
     // Tests the behavior of invalid filename detection
@@ -2267,6 +2386,104 @@ private Q_SLOTS:
         const auto fileThirdSync = localState.find(testFile);
         QVERIFY(fileThirdSync);
         QCOMPARE(fileThirdSync->lastModified.toSecsSinceEpoch(), CURRENT_MTIME);
+    }
+
+    void testRemoteMtimeMetadataWriteFailureIsReported()
+    {
+        FakeFolder folder{FileInfo{}};
+        const auto path = u"A/report.txt"_s;
+        const QByteArray originalBytes(64, 'A');
+        folder.remoteModifier().mkdir(u"A"_s);
+        folder.remoteModifier().insert(path, originalBytes.size(), 'A');
+        QVERIFY(folder.syncOnce());
+
+        const auto localPath = folder.localPath() + path;
+        const auto readLocalFile = [&localPath]() {
+            QFile file(localPath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(readLocalFile(), originalBytes);
+        SyncJournalFileRecord original;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &original));
+        QVERIFY(original.isValid());
+        QVERIFY(original._modtime > 120);
+        QVERIFY(!original._etag.isEmpty());
+
+        const auto originalDirectoryEtag = folder.remoteModifier().find(u"A"_s)->etag;
+        const auto newMtime = original._modtime - 120;
+        folder.remoteModifier().setModTime(path, Utility::qDateTimeFromTime_t(newMtime));
+        // Keep only the child ETag unchanged so discovery lists the parent and sees the new mtime.
+        folder.remoteModifier().find(path)->etag = original._etag;
+        QVERIFY(folder.remoteModifier().find(u"A"_s)->etag != originalDirectoryEtag);
+
+        folder.syncJournal().close();
+        {
+            SqlDatabase database;
+            QVERIFY(database.openOrCreateReadWrite(folder.syncJournal().databaseFilePath()));
+            SqlQuery rejectMetadata(
+                "CREATE TRIGGER reject_report_metadata BEFORE INSERT ON metadata "
+                "WHEN CAST(NEW.path AS TEXT) = 'A/report.txt' "
+                "BEGIN SELECT RAISE(ABORT, 'fixture rejects report metadata'); END",
+                database);
+            QVERIFY2(rejectMetadata.exec(), qPrintable(rejectMetadata.error()));
+        }
+
+        int targetTransfers = 0;
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if ((operation == QNetworkAccessManager::GetOperation || operation == QNetworkAccessManager::PutOperation)
+                && getFilePathFromUrl(request.url()) == path) {
+                ++targetTransfers;
+            }
+            return nullptr;
+        });
+
+        int metadataDiscoveries = 0;
+        const auto &engine = folder.syncEngine();
+        connect(&engine, &SyncEngine::itemDiscovered, this, [&](const SyncFileItemPtr &item) {
+            if (item->destination() == path && item->_instruction == CSYNC_INSTRUCTION_UPDATE_METADATA && item->_direction == SyncFileItem::Down) {
+                ++metadataDiscoveries;
+            }
+        });
+        bool targetQueuedForPropagation = false;
+        connect(&engine, &SyncEngine::aboutToPropagate, this, [&](const SyncFileItemVector &items) {
+            targetQueuedForPropagation = std::any_of(items.cbegin(), items.cend(), [&path](const SyncFileItemPtr &item) {
+                return item->destination() == path;
+            });
+        });
+        int itemCompletions = 0;
+        ErrorCategory completionCategory = ErrorCategory::NoError;
+        SyncFileItemPtr completedItem;
+        connect(&engine, &SyncEngine::itemCompleted, this, [&](const SyncFileItemPtr &item, ErrorCategory category) {
+            if (item->destination() == path) {
+                ++itemCompletions;
+                completionCategory = category;
+                completedItem = item;
+            }
+        });
+
+        QSignalSpy finished(&engine, &SyncEngine::finished);
+        QVERIFY(!folder.syncOnce());
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.first().first().toBool(), false);
+        QCOMPARE(metadataDiscoveries, 1);
+        QVERIFY(!targetQueuedForPropagation);
+        QCOMPARE(targetTransfers, 0);
+        QCOMPARE(itemCompletions, 1);
+        QVERIFY(completedItem);
+        QCOMPARE(completedItem->_direction, SyncFileItem::Down);
+        QCOMPARE(completedItem->_instruction, CSYNC_INSTRUCTION_ERROR);
+        QCOMPARE(completedItem->_status, SyncFileItem::NormalError);
+        QCOMPARE(completionCategory, ErrorCategory::GenericError);
+        QCOMPARE(completedItem->_errorString, u"Could not set file record to local DB: A/report.txt"_s);
+
+        QCOMPARE(FileSystem::getModTime(localPath), newMtime);
+        QCOMPARE(readLocalFile(), originalBytes);
+        SyncJournalFileRecord retained;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &retained));
+        QVERIFY(retained.isValid());
+        QCOMPARE(retained._modtime, original._modtime);
+        QCOMPARE(retained._etag, original._etag);
+        QCOMPARE(retained._fileSize, original._fileSize);
     }
 
     void testFolderRemovalWithCaseClash_data()

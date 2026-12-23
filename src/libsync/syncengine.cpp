@@ -155,6 +155,11 @@ bool SyncEngine::checkErrorBlacklisting(SyncFileItem &item)
         } else if (item._modtime != entry._lastTryModtime) {
             qCInfo(lcEngine) << item._file << " is blacklisted, but has changed mtime!";
             return false;
+        } else if (item._type == ItemTypeFile && !item.isEncrypted()
+            && (item._instruction == CSYNC_INSTRUCTION_NEW || item._instruction == CSYNC_INSTRUCTION_SYNC)
+            && item._size >= 0 && entry._lastTryUploadSize >= 0 && item._size != entry._lastTryUploadSize) {
+            qCInfo(lcEngine) << item._file << " is blacklisted, but has changed size!";
+            return false;
         } else if (item._renameTarget != entry._renameTarget) {
             qCInfo(lcEngine) << item._file << " is blacklisted, but rename target changed from" << entry._renameTarget;
             return false;
@@ -423,10 +428,12 @@ void OCC::SyncEngine::slotItemDiscovered(const OCC::SyncFileItemPtr &item)
                 item->_instruction = CSYNC_INSTRUCTION_ERROR;
                 item->_errorString = tr("Could not set file record to local DB: %1").arg(rec.path());
                 qCWarning(lcEngine) << "Could not set file record to local DB" << rec.path();
+                _localMetadataUpdateFailed = true;
+                Q_EMIT itemCompleted(item, ErrorCategory::GenericError);
+            } else {
+                // The shared flag may have changed; notify SyncFileStatusTracker.
+                Q_EMIT itemCompleted(item, ErrorCategory::NoError);
             }
-
-            // This might have changed the shared flag, so we must notify SyncFileStatusTracker for example
-            Q_EMIT itemCompleted(item, ErrorCategory::NoError);
         } else {
             // Update only outdated data from the disk.
 
