@@ -155,6 +155,11 @@ bool SyncEngine::checkErrorBlacklisting(SyncFileItem &item)
         } else if (item._modtime != entry._lastTryModtime) {
             qCInfo(lcEngine) << item._file << " is blacklisted, but has changed mtime!";
             return false;
+        } else if (item._type == ItemTypeFile && !item.isEncrypted()
+            && (item._instruction == CSYNC_INSTRUCTION_NEW || item._instruction == CSYNC_INSTRUCTION_SYNC)
+            && item._size >= 0 && entry._lastTryUploadSize >= 0 && item._size != entry._lastTryUploadSize) {
+            qCInfo(lcEngine) << item._file << " is blacklisted, but has changed size!";
+            return false;
         } else if (item._renameTarget != entry._renameTarget) {
             qCInfo(lcEngine) << item._file << " is blacklisted, but rename target changed from" << entry._renameTarget;
             return false;

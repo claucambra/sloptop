@@ -681,7 +681,7 @@ bool SyncJournalDb::checkConnect()
         return sqlFail(QStringLiteral("prepare _deleteUploadInfoQuery"), *deleteUploadInfoQuery);
     }
 
-    QByteArray sql("SELECT lastTryEtag, lastTryModtime, retrycount, errorstring, lastTryTime, ignoreDuration, renameTarget, errorCategory, requestId "
+    QByteArray sql("SELECT lastTryEtag, lastTryModtime, retrycount, errorstring, lastTryTime, ignoreDuration, renameTarget, errorCategory, requestId, lastTryUploadSize "
                    "FROM blacklist WHERE path=?1");
     if (Utility::fsCasePreserving()) {
         // if the file system is case preserving we have to check the blacklist
@@ -995,6 +995,16 @@ bool SyncJournalDb::updateErrorBlacklistTableStructure()
             re = false;
         }
         commitInternal(QStringLiteral("update database structure: add errorCategory col"));
+    }
+
+    if (!columns.contains("lastTryUploadSize")) {
+        SqlQuery query(_db);
+        query.prepare("ALTER TABLE blacklist ADD COLUMN lastTryUploadSize INTEGER NOT NULL DEFAULT -1;");
+        if (!query.exec()) {
+            sqlFail(QStringLiteral("updateBlacklistTableStructure: Add lastTryUploadSize"), query);
+            re = false;
+        }
+        commitInternal(QStringLiteral("update database structure: add lastTryUploadSize col"));
     }
 
     SqlQuery query(_db);
@@ -2194,6 +2204,7 @@ SyncJournalErrorBlacklistRecord SyncJournalDb::errorBlacklistEntry(const QString
             entry._renameTarget = query->stringValue(6);
             entry._errorCategory = static_cast<SyncJournalErrorBlacklistRecord::Category>(query->intValue(7));
             entry._requestId = query->baValue(8);
+            entry._lastTryUploadSize = query->int64Value(9);
             entry._file = file;
         }
     }
@@ -2330,8 +2341,8 @@ void SyncJournalDb::setErrorBlacklistEntry(const SyncJournalErrorBlacklistRecord
     }
 
     const auto query = _queryManager.get(PreparedSqlQueryManager::SetErrorBlacklistQuery, QByteArrayLiteral("INSERT OR REPLACE INTO blacklist "
-                                                                                                            "(path, lastTryEtag, lastTryModtime, retrycount, errorstring, lastTryTime, ignoreDuration, renameTarget, errorCategory, requestId) "
-                                                                                                            "VALUES ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"),
+                                                                                                            "(path, lastTryEtag, lastTryModtime, retrycount, errorstring, lastTryTime, ignoreDuration, renameTarget, errorCategory, requestId, lastTryUploadSize) "
+                                                                                                            "VALUES ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
         _db);
     if (!query) {
         qCWarning(lcDb) << "database error:" << query->error();
@@ -2348,6 +2359,7 @@ void SyncJournalDb::setErrorBlacklistEntry(const SyncJournalErrorBlacklistRecord
     query->bindValue(8, item._renameTarget);
     query->bindValue(9, item._errorCategory);
     query->bindValue(10, item._requestId);
+    query->bindValue(11, item._lastTryUploadSize);
     if (!query->exec()) {
         qCWarning(lcDb) << "database error:" << query->error();
         return;
