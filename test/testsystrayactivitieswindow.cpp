@@ -9,8 +9,11 @@
 
 #include <QtTest>
 
+#include <QDir>
 #include <QGuiApplication>
 #include <QQuickWindow>
+#include <QScopeGuard>
+#include <QSignalBlocker>
 
 #include "activity/activitylistmodel.h"
 #include "activity/sortedactivitylistmodel.h"
@@ -19,6 +22,7 @@
 #include "theme.h"
 #include "tray/usermodel.h"
 
+#include "syncenginetestutils.h"
 #include "systraysynccontroltesthelper.h"
 
 using namespace OCC;
@@ -94,6 +98,150 @@ private Q_SLOTS:
         }
         UserModel::instance()->setCurrentUserId(0);
     }
+
+#ifndef Q_OS_MACOS
+    void testRecentActivityKeepsRemovedFolderHistoryWithoutLocalPath()
+    {
+        using namespace Qt::StringLiterals;
+
+        const QTemporaryDir originalRoot;
+        const QTemporaryDir remainingRoot;
+        QVERIFY(originalRoot.isValid());
+        QVERIFY(remainingRoot.isValid());
+        QVERIFY(QDir(originalRoot.path()).mkpath(u"remaining/report"_s));
+        QVERIFY(QDir(remainingRoot.path()).mkpath(u"report"_s));
+
+        const auto accountState = _helper.firstFolder()->accountState();
+        const auto folderMan = FolderMan::instance();
+        auto originalDefinition = folderDefinition(originalRoot.path());
+        originalDefinition.targetPath = u"/original"_s;
+        originalDefinition.paused = true;
+        auto originalFolder = folderMan->addFolder(accountState, originalDefinition);
+        QVERIFY(originalFolder);
+        const auto removeOriginal = qScopeGuard([&] {
+            if (originalFolder) {
+                folderMan->removeFolder(originalFolder);
+            }
+        });
+
+        auto remainingDefinition = folderDefinition(remainingRoot.path());
+        remainingDefinition.targetPath = u"/remaining"_s;
+        remainingDefinition.paused = true;
+        const auto remainingFolder = folderMan->addFolder(accountState, remainingDefinition);
+        QVERIFY(remainingFolder);
+        const auto removeRemaining = qScopeGuard([&] { folderMan->removeFolder(remainingFolder); });
+
+        Activity activity;
+        activity._type = Activity::SyncFileItemType;
+        activity._syncFileItemStatus = SyncFileItem::Success;
+        activity._dateTime = QDateTime::currentDateTime();
+        activity._objectType = u"files"_s;
+        activity._message = u"Synced report"_s;
+        activity._accName = accountState->account()->displayName();
+        activity._link = accountState->account()->url();
+        activity._folder = originalFolder->alias();
+        activity._file = u"remaining/report"_s;
+
+        ActivityListModel model(accountState);
+        model.addSyncFileItemToActivityList(activity);
+        QCOMPARE(model.rowCount(), 1);
+        const auto index = model.index(0, 0);
+        QCOMPARE(model.data(index, ActivityListModel::OpenablePathRole).toString(),
+            originalFolder->cleanPath() + u"/remaining/report"_s);
+        QCOMPARE(model.recentActivityPreviewData().size(), 1);
+
+        folderMan->removeFolder(originalFolder);
+        originalFolder = nullptr;
+
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.recentActivityPreviewData().size(), 1);
+        QVERIFY(model.data(index, ActivityListModel::OpenablePathRole).toString().isEmpty());
+        QCOMPARE(model.data(index, ActivityListModel::LinkRole).toUrl(), activity._link);
+    }
+
+    void testRemovedFolderErrorDoesNotBlockRemainingFolderSuccess()
+    {
+        using namespace Qt::StringLiterals;
+
+        const QTemporaryDir firstRoot;
+        const QTemporaryDir secondRoot;
+        QVERIFY(firstRoot.isValid());
+        QVERIFY(secondRoot.isValid());
+        const auto network = new FakeQNAM({});
+        network->setOverride([network](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) {
+            return new FakeErrorReply(operation, request, network, 503);
+        });
+        auto account = Account::create();
+        account->setUrl(QUrl(u"https://removed-error-summary.example.invalid"_s));
+        account->setDavUser(u"removed-error-summary"_s);
+        account->setCredentials(new FakeCredentials(network));
+
+        const auto manager = AccountManager::instance();
+        const auto trayAccountCount = UserModel::instance()->count();
+        const auto state = [&] {
+            // This account belongs to the summary fixture, not the tray singleton.
+            const QSignalBlocker blockAccountAdded(manager);
+            return manager->addAccount(account);
+        }();
+        QVERIFY(state);
+        const auto removeAccount = qScopeGuard([manager, state] { manager->removeAccountState(state); });
+        QCOMPARE(UserModel::instance()->count(), trayAccountCount);
+        const auto ownedState = manager->account(account->displayName());
+        QCOMPARE(ownedState.data(), state);
+        const auto deliverValidation = [state](ConnectionValidator::Status status) {
+            return QMetaObject::invokeMethod(state, "slotConnectionValidatorResult", Qt::DirectConnection,
+                Q_ARG(OCC::ConnectionValidator::Status, status), Q_ARG(QStringList, QStringList{}));
+        };
+
+        const auto folderMan = FolderMan::instance();
+        auto firstDefinition = folderDefinition(firstRoot.path());
+        firstDefinition.alias = u"removed-error-summary-first"_s;
+        firstDefinition.paused = true;
+        auto firstFolder = folderMan->addFolder(state, firstDefinition);
+        QVERIFY(firstFolder);
+        const auto removeFirstFolder = qScopeGuard([folderMan, &firstFolder] {
+            if (firstFolder) {
+                folderMan->removeFolder(firstFolder);
+            }
+        });
+
+        auto secondDefinition = folderDefinition(secondRoot.path());
+        secondDefinition.alias = u"removed-error-summary-second"_s;
+        secondDefinition.paused = true;
+        const auto secondFolder = folderMan->addFolder(state, secondDefinition);
+        QVERIFY(secondFolder);
+        QVERIFY(firstFolder->alias() != secondFolder->alias());
+        const auto removeSecondFolder = qScopeGuard([folderMan, secondFolder] { folderMan->removeFolder(secondFolder); });
+
+        QVERIFY(deliverValidation(ConnectionValidator::Connected));
+        QVERIFY(state->isConnected());
+
+        SyncStatusSummary summary;
+        summary.loadForAccount(ownedState);
+        const auto allSynced = SyncStatusSummary::tr("All synced!");
+
+        // Supply deterministic sync results without starting real syncs.
+        firstFolder->setSyncState(SyncResult::Error);
+        Q_EMIT folderMan->folderSyncStateChange(firstFolder);
+        QCOMPARE(summary.syncStatusString(), SyncStatusSummary::tr("Some files couldn't be synced!"));
+
+        secondFolder->setSyncState(SyncResult::Success);
+        Q_EMIT folderMan->folderSyncStateChange(secondFolder);
+        QCOMPARE(summary.syncStatusString(), SyncStatusSummary::tr("Some files couldn't be synced!"));
+
+        const auto removedAlias = firstFolder->alias();
+        folderMan->removeFolder(firstFolder);
+        firstFolder = nullptr;
+        QVERIFY(!folderMan->map().contains(removedAlias));
+        QCOMPARE(folderMan->map().value(secondFolder->alias()), secondFolder);
+
+        secondFolder->setSyncState(SyncResult::Success);
+        Q_EMIT folderMan->folderSyncStateChange(secondFolder);
+        QCOMPARE(secondFolder->syncResult().status(), SyncResult::Success);
+        QVERIFY(state->isConnected());
+        QCOMPARE(summary.syncStatusString(), allSynced);
+    }
+#endif
 
     void testToggleShowsAndClosesTheWindow()
     {

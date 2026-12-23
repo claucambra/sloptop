@@ -26,6 +26,7 @@
 #include <QBuffer>
 #include <QXmlStreamReader>
 #include <QDomDocument>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QStack>
 #include <QTimer>
@@ -754,7 +755,10 @@ PropfindJob::PropfindJob(AccountPtr account, const QString &path, QObject *paren
 
 void PropfindJob::start()
 {
-    const auto properties = _properties;
+    auto properties = _properties;
+    if (_requireCollection && !properties.contains("resourcetype")) {
+        properties.append("resourcetype");
+    }
 
     if (properties.isEmpty()) {
         qCWarning(lcLsColJob) << "Propfind with no properties!";
@@ -798,6 +802,82 @@ QList<QByteArray> PropfindJob::properties() const
     return _properties;
 }
 
+void PropfindJob::requireCollection()
+{
+    _requireCollection = true;
+}
+
+static bool isDavElement(const QDomElement &element, QLatin1StringView name)
+{
+    return element.namespaceURI() == "DAV:"_L1 && element.localName() == name;
+}
+
+static QDomElement uniqueDavChild(const QDomElement &parent, QLatin1StringView name)
+{
+    QDomElement result;
+    for (auto child = parent.firstChildElement(); !child.isNull(); child = child.nextSiblingElement()) {
+        if (isDavElement(child, name)) {
+            if (!result.isNull()) {
+                return {};
+            }
+            result = child;
+        }
+    }
+    return result;
+}
+
+static bool responseConfirmsCollection(const QDomDocument &document, const QUrl &requestedUrl)
+{
+    const auto root = document.documentElement();
+    const auto response = uniqueDavChild(root, "response"_L1);
+    const auto href = uniqueDavChild(response, "href"_L1);
+    if (!isDavElement(root, "multistatus"_L1) || href.isNull()) {
+        return false;
+    }
+
+    const auto hrefText = href.text().trimmed();
+    const QUrl resourceUrl(hrefText, QUrl::StrictMode);
+    if (!resourceUrl.isValid()
+        || (resourceUrl.isRelative() && (!hrefText.startsWith('/') || hrefText.startsWith("//"_L1)))) {
+        return false;
+    }
+
+    const auto normalizedResource = resourceUrl.adjusted(QUrl::StripTrailingSlash);
+    const auto normalizedRequest = requestedUrl.adjusted(QUrl::StripTrailingSlash | QUrl::RemoveUserInfo);
+    if (normalizedResource.path(QUrl::FullyEncoded) != normalizedRequest.path(QUrl::FullyEncoded)
+        || requestedUrl.resolved(resourceUrl).adjusted(QUrl::StripTrailingSlash | QUrl::RemoveUserInfo) != normalizedRequest) {
+        return false;
+    }
+
+    static const QRegularExpression httpStatusLine(u"^HTTP/[0-9]\\.[0-9] ([0-9]{3})(?: .*)?$"_s);
+    bool foundResourceType = false;
+    bool confirmedCollection = false;
+    for (auto propstat = response.firstChildElement(); !propstat.isNull(); propstat = propstat.nextSiblingElement()) {
+        if (!isDavElement(propstat, "propstat"_L1)) {
+            continue;
+        }
+        const auto properties = uniqueDavChild(propstat, "prop"_L1);
+        const auto status = uniqueDavChild(propstat, "status"_L1);
+        const auto statusMatch = httpStatusLine.match(status.text().trimmed());
+        if (properties.isNull() || !statusMatch.hasMatch()) {
+            return false;
+        }
+        const auto statusCode = statusMatch.capturedView(1).toInt();
+        for (auto property = properties.firstChildElement(); !property.isNull(); property = property.nextSiblingElement()) {
+            if (!isDavElement(property, "resourcetype"_L1)) {
+                continue;
+            }
+            if (foundResourceType) {
+                return false;
+            }
+            foundResourceType = true;
+            confirmedCollection = statusCode >= 200 && statusCode < 300
+                && !uniqueDavChild(property, "collection"_L1).isNull();
+        }
+    }
+    return confirmedCollection;
+}
+
 bool PropfindJob::finished()
 {
     qCInfo(lcPropfindJob) << "PROPFIND of" << reply()->request().url() << "FINISHED WITH STATUS"
@@ -813,6 +893,9 @@ bool PropfindJob::finished()
             qCWarning(lcPropfindJob) << "XML parser error: " << res.errorMessage << res.errorLine << res.errorColumn;
             Q_EMIT finishedWithError(reply());
 
+        } else if (_requireCollection && !responseConfirmsCollection(domDocument, reply()->request().url())) {
+            qCWarning(lcPropfindJob) << "PROPFIND response did not confirm a collection at" << reply()->request().url();
+            Q_EMIT finishedWithError(reply());
         } else {
             const auto parsedItems = processPropfindDomDocument(domDocument);
             Q_EMIT result(parsedItems);

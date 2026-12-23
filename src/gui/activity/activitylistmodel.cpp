@@ -21,7 +21,9 @@
 #include "common/utility.h"
 
 #include <QAbstractListModel>
+#include <QClipboard>
 #include <QDesktopServices>
+#include <QGuiApplication>
 #include <QWidget>
 #include <QJsonObject>
 #include <QJsonDocument>
@@ -115,6 +117,7 @@ QHash<int, QByteArray> ActivityListModel::roleNames() const
     roles[TalkNotificationMessageSentRole] = "messageSent";
     roles[TalkNotificationUserAvatarRole] = "userAvatar";
     roles[ActivityIndexRole] = "activityIndex";
+    roles[CopyableSyncFileErrorPathRole] = "copyableSyncFileErrorPath";
     roles[ActivityRole] = "activity";
     roles[ActivityIntegrationRole] = "serverHasIntegration";
 
@@ -197,6 +200,13 @@ QVariant ActivityListModel::data(const QModelIndex &index, int role) const
                                                                                      : activity._file;
         if (!fileName.isEmpty()) {
             const auto folder = FolderMan::instance()->folder(activity._folder);
+            if (activity._type == Activity::SyncFileItemType
+                && !activity.isSyncIssue()
+                && !activity._folder.isEmpty()
+                && !folder) {
+                // A completed sync item stores a path relative to its original sync folder.
+                return QString();
+            }
 
             const QString relPath = folder ? folder->remotePathTrailingSlash() + fileName
                                            : fileName;
@@ -374,6 +384,18 @@ QVariant ActivityListModel::data(const QModelIndex &index, int role) const
         return activity._id == -1 ? QLatin1String("#808080") : QLatin1String("#222");   // FIXME: This is a temporary workaround for _showMoreActivitiesAvailableEntry
     case MessageRole:
         return activity._message;
+    case CopyableSyncFileErrorPathRole:
+        if (activity._type == Activity::SyncFileItemType
+            && activity._objectType == QLatin1String("files")
+            && (activity._syncFileItemStatus == SyncFileItem::FileNameInvalid
+                || activity._syncFileItemStatus == SyncFileItem::FileNameInvalidOnServer
+                || activity._syncFileItemStatus == SyncFileItem::NormalError
+                || activity._syncFileItemStatus == SyncFileItem::SoftError
+                || activity._syncFileItemStatus == SyncFileItem::FatalError)) {
+            // A per-item sync error's message stores the original relative path, even if no local file exists.
+            return activity._message;
+        }
+        return QString{};
     case LinkRole: {
         if (activity._link.isEmpty()) {
             return "";
@@ -865,7 +887,17 @@ void ActivityListModel::removeActivitiesFromActivityList(const ActivityList &act
     }
 
     const auto shouldRemove = [&activities](const Activity &activity) {
-        return activities.contains(activity);
+        return std::ranges::any_of(activities, [&activity](const Activity &removedActivity) {
+            if (activity != removedActivity) {
+                return false;
+            }
+            if (removedActivity._type == Activity::SyncFileItemType
+                && removedActivity._syncFileItemStatus == SyncFileItem::Conflict) {
+                // Different sync folders can report conflicts with the same relative path and ID.
+                return activity._syncFileItemStatus == SyncFileItem::Conflict && activity._folder == removedActivity._folder;
+            }
+            return true;
+        });
     };
 
     // Remove adjacent rows in one go
@@ -1154,6 +1186,18 @@ void ActivityListModel::slotTriggerAction(const int activityIndex, const int act
 #endif
 
     Q_EMIT sendNotificationRequest(activity._accName, action._link, action._verb, activityIndex);
+}
+
+void ActivityListModel::slotCopySyncFileErrorPath(int activityIndex) const
+{
+    if (activityIndex < 0 || activityIndex >= _finalList.size()) {
+        return;
+    }
+
+    const auto path = data(index(activityIndex), CopyableSyncFileErrorPathRole).toString();
+    if (!path.isEmpty()) {
+        QGuiApplication::clipboard()->setText(path);
+    }
 }
 
 void ActivityListModel::slotTriggerDismiss(const int activityIndex)

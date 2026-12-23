@@ -179,7 +179,12 @@ public:
     };
     /* return the specified list from the database */
     QStringList getSelectiveSyncList(SelectiveSyncListType type, bool *ok);
-    /* Write the selective sync list (remove all other entries of that list */
+    /* Write the selective sync list (remove all other entries of that list)
+     *
+     * Folders that are removed from the black list are scheduled for a full remote
+     * discovery of their whole tree: their records were not kept up to date while
+     * they were excluded, so they must not be trusted to describe the server state.
+     */
     void setSelectiveSyncList(SelectiveSyncListType type, const QStringList &list);
 
     QStringList addSelectiveSyncLists(SelectiveSyncListType type, const QString &path);
@@ -220,7 +225,8 @@ public:
     /* Because sqlite transactions are really slow, we encapsulate everything in big transactions
      * Commit will actually commit the transaction and create a new one.
      */
-    void commit(const QString &context, bool startTrans = true);
+    // Returns whether any pending transaction was committed successfully.
+    bool commit(const QString &context, bool startTrans = true);
     void commitIfNeededAndStartNewTransaction(const QString &context);
 
     /** Open the db if it isn't already.
@@ -419,15 +425,18 @@ private:
     [[nodiscard]] bool removeColumn(const QString &columnName);
     [[nodiscard]] bool hasDefaultValue(const QString &columnName);
     bool sqlFail(const QString &log, const SqlQuery &query);
-    void commitInternal(const QString &context, bool startTrans = true);
+    bool commitInternal(const QString &context, bool startTrans = true);
     void startTransaction();
-    void commitTransaction();
+    bool commitTransaction();
     QVector<QByteArray> tableColumns(const QByteArray &table);
     bool checkConnect();
     [[nodiscard]] std::optional<QByteArray> readDataFingerprint();
 
     // Same as forceRemoteDiscoveryNextSync but without acquiring the lock
     void forceRemoteDiscoveryNextSyncLocked();
+
+    // Like schedulePathForRemoteDiscovery, but also invalidates the etags of all folders below path
+    void scheduleTreeForRemoteDiscovery(const QByteArray &path);
 
     // Returns the integer id of the checksum type
     //

@@ -10,6 +10,8 @@
 
 #include <QtTest>
 #include "syncenginetestutils.h"
+#include <clientsideencryption.h>
+#include <common/syncjournalfilerecord.h>
 #include <syncengine.h>
 #include <localdiscoverytracker.h>
 
@@ -154,7 +156,7 @@ private Q_SLOTS:
 
         ItemCompletedSpy completeSpy(fakeFolder);
         QSignalSpy errorSpy(&fakeFolder.syncEngine(), &SyncEngine::syncError);
-        QCOMPARE(fakeFolder.syncOnce(), syncSucceeds);
+        QCOMPARE(fakeFolder.syncOnce(), syncSucceeds && errorKind != 503);
 
         // The folder B should not have been sync'ed (and in particular not removed)
         QCOMPARE(oldLocalState.children["B"], fakeFolder.currentLocalState().children["B"]);
@@ -180,6 +182,173 @@ private Q_SLOTS:
         QVERIFY(!fakeFolder.syncOnce());
         QCOMPARE(errorSpy.size(), 1);
         QCOMPARE(errorSpy[0][0].toString(), expectedErrorString);
+    }
+
+    void testNestedUnavailableDirectoryIsRediscoveredAfterRecovery()
+    {
+        FakeFolder fakeFolder{FileInfo{}};
+        auto &remote = fakeFolder.remoteModifier();
+        remote.mkdir(u"A"_s);
+        remote.mkdir(u"A/B"_s);
+        remote.mkdir(u"A/C"_s);
+        QVERIFY(fakeFolder.syncOnce());
+
+        const auto parentPath = u"A"_s;
+        auto &journal = fakeFolder.syncJournal();
+        SyncJournalFileRecord parentBefore;
+        QVERIFY(journal.getFileRecord(parentPath, &parentBefore));
+        QVERIFY(parentBefore.isValid());
+        QCOMPARE(parentBefore._etag, remote.find(parentPath)->etag);
+
+        const auto missedFile = u"A/B/remote-change"_s;
+        const auto siblingFile = u"A/C/remote-change"_s;
+        remote.insert(missedFile);
+        remote.insert(siblingFile);
+        const auto changedParentEtag = remote.find(parentPath)->etag;
+        QVERIFY(changedParentEtag != parentBefore._etag);
+
+        bool unavailable = true;
+        int nestedListings = 0;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (request.attribute(QNetworkRequest::CustomVerbAttribute).toString() == u"PROPFIND"_s &&
+                request.url().path().endsWith(u"/A/B"_s)) {
+                ++nestedListings;
+                if (unavailable) {
+                    return new FakeErrorReply(operation, request, this, 503);
+                }
+            }
+            return nullptr;
+        });
+
+        const auto firstRunComplete = fakeFolder.syncOnce();
+        QVERIFY(nestedListings > 0);
+        auto partialLocalState = fakeFolder.currentLocalState();
+        QVERIFY(!partialLocalState.find(missedFile));
+        QVERIFY(partialLocalState.find(siblingFile));
+        SyncJournalFileRecord parentAfterFailure;
+        QVERIFY(journal.getFileRecord(parentPath, &parentAfterFailure));
+        QVERIFY(parentAfterFailure.isValid());
+        QCOMPARE(parentAfterFailure._etag, parentBefore._etag);
+
+        // Only the listing endpoint recovers; nothing changes the server ETags.
+        unavailable = false;
+        nestedListings = 0;
+        QVERIFY(fakeFolder.syncOnce());
+        QVERIFY(nestedListings > 0);
+        auto recoveredLocalState = fakeFolder.currentLocalState();
+        QVERIFY(recoveredLocalState.find(missedFile));
+        QCOMPARE(remote.find(parentPath)->etag, changedParentEtag);
+        SyncJournalFileRecord parentAfterRecovery;
+        QVERIFY(journal.getFileRecord(parentPath, &parentAfterRecovery));
+        QVERIFY(parentAfterRecovery.isValid());
+        QCOMPARE(parentAfterRecovery._etag, changedParentEtag);
+        QCOMPARE(recoveredLocalState, fakeFolder.currentRemoteState());
+        QVERIFY(!firstRunComplete);
+    }
+
+    void testUnavailableEncryptedMetadataPreservesDirectory()
+    {
+        FakeFolder fakeFolder{FileInfo{}};
+        auto &remote = fakeFolder.remoteModifier();
+        const auto parentPath = u"A"_s;
+        const auto encryptedFolderPath = u"A/B"_s;
+        const auto originalFile = u"A/B/document.txt"_s;
+        const auto opaqueFile = u"A/B/0123456789abcdef0123456789abcdef"_s;
+        const auto siblingFile = u"A/C/remote-change"_s;
+        remote.mkdir(parentPath);
+        remote.mkdir(encryptedFolderPath);
+        remote.mkdir(u"A/C"_s);
+        remote.insert(originalFile, 7, 'o');
+        QVERIFY(fakeFolder.syncOnce());
+
+        auto &journal = fakeFolder.syncJournal();
+        SyncJournalFileRecord parentBefore;
+        QVERIFY(journal.getFileRecord(parentPath, &parentBefore));
+        QVERIFY(parentBefore.isValid());
+        SyncJournalFileRecord originalRecord;
+        QVERIFY(journal.getFileRecord(originalFile, &originalRecord));
+        QVERIFY(originalRecord.isValid());
+        originalRecord._e2eMangledName = opaqueFile.toUtf8();
+        originalRecord._e2eEncryptionStatus = SyncJournalFileRecord::EncryptionStatus::EncryptedMigratedV2_0;
+        QVERIFY(journal.setFileRecord(originalRecord));
+        QVERIFY(journal.commit(u"seed encrypted file record"_s));
+
+        const auto account = fakeFolder.syncEngine().account();
+        account->setCapabilities({{u"end-to-end-encryption"_s, QVariantMap{
+            {u"enabled"_s, true},
+            {u"api-version"_s, u"2.0"_s},
+        }}});
+        // Bypass keychain setup only. A failed metadata request never uses a key.
+        QVERIFY(QMetaObject::invokeMethod(account->e2e(), "setMnemonic", Qt::DirectConnection, Q_ARG(QString, QStringLiteral("fake-test-only"))));
+        QVERIFY(account->e2e()->isInitialized());
+        remote.rename(originalFile, opaqueFile);
+        remote.setE2EE(encryptedFolderPath, true);
+        remote.insert(siblingFile);
+        const auto changedParentEtag = remote.find(parentPath)->etag;
+        QVERIFY(changedParentEtag != parentBefore._etag);
+        const QByteArray metadataSuffix = QByteArrayLiteral("/meta-data/") + remote.find(encryptedFolderPath)->numericFileId();
+
+        int metadataRequests = 0;
+        int opaqueDownloads = 0;
+        int encryptedDirectoryWrites = 0;
+        const auto isInEncryptedDirectory = [&encryptedFolderPath](const QUrl &url) {
+            auto path = getFilePathFromUrl(url);
+            if (path.endsWith(u'/')) {
+                path.chop(1);
+            }
+            return path == encryptedFolderPath || path.startsWith(encryptedFolderPath + u'/');
+        };
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (operation == QNetworkAccessManager::GetOperation && request.url().path().toUtf8().endsWith(metadataSuffix)) {
+                ++metadataRequests;
+                return new FakeErrorReply(operation, request, this, 502);
+            }
+            if (operation == QNetworkAccessManager::GetOperation && request.url().path().endsWith(u'/' + opaqueFile)) {
+                ++opaqueDownloads;
+                return new FakeErrorReply(operation, request, this, 502);
+            }
+
+            const auto verb = request.attribute(QNetworkRequest::CustomVerbAttribute).toString();
+            const auto isWrite = operation == QNetworkAccessManager::PutOperation
+                || operation == QNetworkAccessManager::PostOperation
+                || operation == QNetworkAccessManager::DeleteOperation
+                || verb == u"PUT"_s || verb == u"DELETE"_s || verb == u"MKCOL"_s || verb == u"MOVE"_s;
+            if (isWrite && (isInEncryptedDirectory(request.url()) || isInEncryptedDirectory(QUrl::fromEncoded(request.rawHeader("Destination"))))) {
+                ++encryptedDirectoryWrites;
+                return new FakeErrorReply(operation, request, this, 403);
+            }
+            return nullptr;
+        });
+
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto previousMetadataRequests = metadataRequests;
+            QVERIFY(!fakeFolder.syncOnce());
+            QVERIFY(metadataRequests > previousMetadataRequests);
+            QCOMPARE(opaqueDownloads, 0);
+            QCOMPARE(encryptedDirectoryWrites, 0);
+
+            auto local = fakeFolder.currentLocalState();
+            QVERIFY(local.find(siblingFile));
+            QVERIFY(!local.find(opaqueFile));
+            QFile original(QDir(fakeFolder.localPath()).filePath(originalFile));
+            QVERIFY(original.open(QIODevice::ReadOnly));
+            QCOMPARE(original.readAll(), QByteArray(7, 'o'));
+
+            SyncJournalFileRecord originalAfter;
+            QVERIFY(journal.getFileRecord(originalFile, &originalAfter));
+            QVERIFY(originalAfter.isValid());
+            QCOMPARE(originalAfter._fileId, originalRecord._fileId);
+            QCOMPARE(originalAfter._e2eMangledName, originalRecord._e2eMangledName);
+            SyncJournalFileRecord opaqueRecord;
+            QVERIFY(journal.getFileRecord(opaqueFile, &opaqueRecord));
+            QVERIFY(!opaqueRecord.isValid());
+
+            SyncJournalFileRecord parentAfter;
+            QVERIFY(journal.getFileRecord(parentPath, &parentAfter));
+            QVERIFY(parentAfter.isValid());
+            QCOMPARE(parentAfter._etag, parentBefore._etag);
+            QCOMPARE(remote.find(parentPath)->etag, changedParentEtag);
+        }
     }
 
     void testMissingData()
@@ -211,6 +380,69 @@ private Q_SLOTS:
         QVERIFY(completeSpy.findItem("noetag")->_errorString.contains("File is not accessible on the server"));
         QVERIFY(completeSpy.findItem("nofileid")->_errorString.contains("File is not accessible on the server"));
         QVERIFY(completeSpy.findItem("nopermissions/A")->_errorString.contains("File is not accessible on the server"));
+    }
+
+    void testFreshQuotaForNewUpload_data()
+    {
+        QTest::addColumn<qint64>("cachedQuota");
+        QTest::addColumn<QString>("freshQuota");
+        QTest::addColumn<bool>("expectUpload");
+        QTest::newRow("space-freed") << qint64(0) << u"1024"_s << true;
+        QTest::newRow("unlimited") << qint64(0) << u"-3"_s << true;
+        QTest::newRow("space-exhausted") << qint64(1024) << u"0"_s << false;
+        QTest::newRow("unknown") << qint64(0) << u"invalid"_s << false;
+    }
+
+    void testFreshQuotaForNewUpload()
+    {
+        QFETCH(qint64, cachedQuota);
+        QFETCH(QString, freshQuota);
+        QFETCH(bool, expectUpload);
+        FakeFolder fakeFolder{FileInfo{}};
+        auto &remote = fakeFolder.remoteModifier();
+        const auto folder = u"A/B"_s;
+        const QString upload = folder + u"/new-local.txt"_s;
+        constexpr qint64 fileSize = 64;
+
+        remote.mkdir(u"A"_s);
+        remote.mkdir(folder);
+        QVERIFY(fakeFolder.syncOnce());
+
+        auto &journal = fakeFolder.syncJournal();
+        SyncJournalFileRecord folderRecord;
+        QVERIFY(journal.getFileRecord(folder, &folderRecord));
+        QVERIFY(folderRecord.isValid());
+        folderRecord._folderQuota.bytesAvailable = cachedQuota;
+        QVERIFY(journal.setFileRecord(folderRecord));
+        QVERIFY(journal.commit(u"seed containing-folder quota"_s));
+
+        fakeFolder.localModifier().insert(upload, fileSize, 'q');
+        // Change the nested ETag so the new quota is observed in a real listing.
+        remote.insert(folder + u"/remote-change.txt"_s);
+        remote.find(folder)->folderQuota.setBytesAvailableString(freshQuota);
+        QVERIFY(!remote.find(upload));
+
+        bool listedContainingFolder = false;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            auto path = getFilePathFromUrl(request.url());
+            if (path.endsWith(u'/')) {
+                path.chop(1);
+            }
+            if (path == folder && request.attribute(QNetworkRequest::CustomVerbAttribute).toString() == u"PROPFIND"_s
+                && request.rawHeader("Depth") == "1") {
+                listedContainingFolder = true;
+            }
+            return nullptr;
+        });
+
+        QCOMPARE(fakeFolder.syncOnce(), expectUpload);
+        QVERIFY(listedContainingFolder);
+        const auto *uploaded = remote.find(upload);
+        QCOMPARE(uploaded != nullptr, expectUpload);
+        if (expectUpload) {
+            QCOMPARE(uploaded->size, fileSize);
+            QCOMPARE(uploaded->contentChar, 'q');
+        }
     }
 
     void testQuotaReportedAsDouble()

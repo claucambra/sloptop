@@ -23,11 +23,17 @@
 #include <QtTest>
 
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFrame>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QScopeGuard>
+#include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "account.h"
@@ -38,8 +44,12 @@
 #include "theme.h"
 
 #include "accountsettings.h"
+#include "configfile.h"
 #include "folderstatusdelegate.h"
 #include "folderstatusview.h"
+#ifdef Q_OS_LINUX
+#include "folderwizard.h"
+#endif
 #include "ignorelisteditor.h"
 #include "ignorelisttablewidget.h"
 
@@ -247,6 +257,91 @@ private Q_SLOTS:
         QTest::keyClick(view, Qt::Key_Space);
         QVERIFY(activation.isEmpty());
     }
+
+#ifdef Q_OS_LINUX
+    void addFolderCreationFailureRestoresExistingSyncScheduling()
+    {
+        QTemporaryDir configRoot;
+        QTemporaryDir localRoot;
+        QVERIFY(configRoot.isValid());
+        QVERIFY(localRoot.isValid());
+        const auto previousConfig = ConfigFile().configPath();
+        QVERIFY(ConfigFile::setConfDir(configRoot.path()));
+        const auto restoreConfig = qScopeGuard([&] { ConfigFile::setConfDir(previousConfig); });
+
+        bool siblingStarted = false;
+        const auto account = accountWithFakeNetworkAccessManager();
+        // Folder keeps an owning AccountStatePtr, so the fake state must be heap-owned.
+        const AccountStatePtr state(new FakeAccountState(account));
+        AccountSettings settings(state.data());
+        FolderWizard wizard(account, &settings);
+        // Exercise the real accepted-signal handler without opening the native picker or loading remote listings.
+        QVERIFY(QObject::connect(&wizard, SIGNAL(accepted()), &settings, SLOT(slotFolderWizardAccepted())));
+
+        const auto manager = helper.fm;
+        QVERIFY(manager->map().isEmpty());
+        const auto restoreFolders = qScopeGuard([manager] {
+            manager->unloadAndDeleteAllFolders();
+            manager->setSyncEnabled(true);
+        });
+        manager->setSyncEnabled(false); // Same scheduler state as AccountSettings::slotAddFolder.
+        const QDir root(localRoot.path());
+        QVERIFY(root.mkdir(u"sibling"_s));
+        auto definition = FolderDefinition{};
+        definition.alias = u"Wizard scheduling sibling"_s;
+        definition.localPath = FolderDefinition::prepareLocalPath(root.filePath(u"sibling"_s));
+        definition.targetPath = u"/"_s;
+        definition.virtualFilesMode = Vfs::Off;
+        const auto sibling = manager->addFolder(state.data(), definition);
+        QVERIFY(sibling);
+        QVERIFY(sibling->canSync());
+        manager->scheduleFolder(sibling);
+        QVERIFY(manager->scheduleQueue().contains(sibling));
+        const auto siblingAlias = sibling->alias();
+
+        QVERIFY(root.mkdir(u"selected"_s));
+        const auto selectedPath = root.filePath(u"selected"_s);
+        wizard.setField(u"sourceFolder"_s, selectedPath);
+        wizard.setProperty("targetPath", u"/Selected"_s);
+        wizard.setProperty("useVirtualFiles", false);
+        QCOMPARE(wizard.field(u"sourceFolder"_s).toString(), selectedPath);
+        QVERIFY(root.rmdir(u"selected"_s));
+        QFile replacement(selectedPath);
+        QVERIFY(replacement.open(QIODevice::WriteOnly));
+        QCOMPARE(replacement.write("file"), 4);
+        replacement.close();
+
+        connect(sibling, &Folder::syncStateChange, &settings, [&] {
+            siblingStarted |= sibling->syncResult().status() == SyncResult::SyncPrepare;
+        });
+
+        QStringList warningTitles;
+        QTimer dismissWarning;
+        connect(&dismissWarning, &QTimer::timeout, &settings, [&] {
+            for (const auto box : settings.findChildren<QMessageBox *>()) {
+                if (box->isVisible()) {
+                    warningTitles.append(box->windowTitle());
+                    box->accept();
+                }
+            }
+        });
+        dismissWarning.start(1);
+        Q_EMIT wizard.accepted();
+        dismissWarning.stop();
+
+        QCOMPARE(warningTitles, QStringList{AccountSettings::tr("Folder creation failed")});
+        QVERIFY(QFileInfo(selectedPath).isFile());
+        QCOMPARE(manager->map().size(), 1);
+        QCOMPARE(manager->map().value(siblingAlias), sibling);
+
+        // If the modal loop did not dispatch the sibling, drive the scheduler once directly.
+        if (!siblingStarted) {
+            QVERIFY(QMetaObject::invokeMethod(manager, "slotStartScheduledFolderSync", Qt::DirectConnection));
+        }
+        QVERIFY2(siblingStarted, "A failed Add Folder wizard must not block existing queued syncs");
+        QVERIFY(!manager->scheduleQueue().contains(sibling));
+    }
+#endif
 
     void test_accountSectionsFollowExpectedOrder()
     {
@@ -597,6 +692,58 @@ private Q_SLOTS:
         const auto text = QTextDocumentFragment::fromHtml(description->text()).toPlainText();
         QVERIFY(text.contains(QDir::toNativeSeparators(root)));
     }
+
+#ifndef Q_OS_MACOS
+    void test_folderIgnoreList_preservesImportedLineEndings_data()
+    {
+        QTest::addColumn<bool>("accept");
+        QTest::newRow("read") << false;
+        QTest::newRow("accept") << true;
+    }
+
+    void test_folderIgnoreList_preservesImportedLineEndings()
+    {
+        QFETCH(bool, accept);
+        QVERIFY(helper.fm->map().isEmpty()); // Accept must not schedule or modify any sync connection.
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        QFile file(folder.filePath(u".sync-exclude.lst"_s));
+        const auto imported = "*.bak\r\n*.tmp"_ba;
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(imported), imported.size());
+        file.close();
+
+        IgnoreListEditor editor(nullptr, folder.path());
+        const auto ignoreTable = editor.findChild<IgnoreListTableWidget *>();
+        QVERIFY(ignoreTable);
+        const auto table = ignoreTable->findChild<QTableWidget *>(u"tableWidget"_s);
+        QVERIFY(table);
+        QCOMPARE(table->rowCount(), 2);
+        QVERIFY(table->item(0, 0));
+        QVERIFY(table->item(1, 0));
+        const auto firstPattern = table->item(0, 0)->text();
+        const auto lastPattern = table->item(1, 0)->text();
+
+        if (accept) {
+            editor.accept();
+        }
+
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        auto contents = file.readAll();
+        if (accept) {
+            // Terminators may be normalized, but neither rule may be changed.
+            contents.replace("\r\n", "\n");
+            if (contents.endsWith('\n')) {
+                contents.chop(1);
+            }
+            QCOMPARE(contents, "*.bak\n*.tmp"_ba);
+        } else {
+            QCOMPARE(contents, imported);
+        }
+        QCOMPARE(firstPattern, u"*.bak"_s);
+        QCOMPARE(lastPattern, u"*.tmp"_s);
+    }
+#endif
 
     void test_folderIgnoreList_savesOnlyOnAccept()
     {

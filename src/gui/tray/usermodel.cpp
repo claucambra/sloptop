@@ -459,7 +459,28 @@ User::User(AccountStatePtr &account, const bool &isCurrent, QObject *parent)
             refreshAccountAlert();
         }
     });
-    connect(folderMan, &FolderMan::folderListChanged, this, [this](const Folder::Map &) {
+    connect(folderMan, &FolderMan::folderListChanged, this, [this](const Folder::Map &folderMap) {
+        ActivityList removedFolderActivities;
+        for (const auto &activity : _activityModel->activityList()) {
+            // Classic oversized-folder notifications always offer whitelisting first.
+            const bool isOversizedFolderNotification = activity._type == Activity::NotificationType
+                && !activity._links.isEmpty() && activity._links.first()._verb == ActivityLink::WhitelistFolderVerb;
+            const bool isClassicSyncConflict = activity._type == Activity::SyncFileItemType
+                && activity._syncFileItemStatus == SyncFileItem::Conflict;
+            if (activity._folder.isEmpty() || (!isOversizedFolderNotification && !isClassicSyncConflict)) {
+                continue;
+            }
+
+            const auto folder = folderMap.value(activity._folder);
+            if (!folder || folder->accountState() != _account.data()) {
+                removedFolderActivities.append(activity);
+                if (isOversizedFolderNotification) {
+                    // A new sync connection at the same path may generate this ID again.
+                    _notifiedNotifications.remove(activity._id);
+                }
+            }
+        }
+        _activityModel->removeActivitiesFromActivityList(removedFolderActivities);
         updateSyncStatus();
         refreshAccountAlert();
     });
@@ -2289,10 +2310,8 @@ void UserModel::setCurrentUserId(const int id)
         _users[id]->setCurrentUser(true);
     }
 
-    if (_currentUserId == id && isCurrentUserChanged) {
-        // order has changed, index remained the same
-        Q_EMIT currentUserChanged();
-    } else if (_currentUserId != id) {
+    if (_currentUserId != id || isCurrentUserChanged) {
+        // A different account can occupy the same row after an account is removed.
         ConfigFile cfg;
         cfg.setLastSelectedAccount(_users[id]->account()->id().toUInt());
         _currentUserId = id;

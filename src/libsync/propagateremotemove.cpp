@@ -291,7 +291,7 @@ void PropagateRemoteMove::finalize()
     }
 
     const auto result = propagator()->updateMetadata(newItem);
-    if (!result && QFileInfo::exists(targetFile)) {
+    if (!result) {
         done(SyncFileItem::FatalError, tr("Error updating metadata: %1").arg(result.error()), ErrorCategory::GenericError);
         return;
     } else if (*result == Vfs::ConvertToPlaceholderResult::Locked) {

@@ -5,8 +5,11 @@
 
 #include "advancedsettings.h"
 
+#include "account.h"
+#include "accountmanager.h"
 #include "configfile.h"
 #include "logger.h"
+#include "syncenginetestutils.h"
 
 #include <KZip>
 
@@ -78,6 +81,64 @@ private Q_SLOTS:
         QVERIFY(qputenv("TMPDIR", QFile::encodeName(_temporaryLogRoot.path())));
         QVERIFY(qputenv("TMP", QFile::encodeName(_temporaryLogRoot.path())));
         QCOMPARE(QDir::temp().canonicalPath(), QDir(_temporaryLogRoot.path()).canonicalPath());
+    }
+
+    void keepsPollIntervalVisibleForMixedAccounts()
+    {
+        const auto manager = AccountManager::instance();
+        QVERIFY(manager->accounts().isEmpty());
+        AdvancedSettings settings;
+        const auto interval = settings.findChild<QWidget *>(u"horizontalLayoutWidget_remotePollInterval"_s);
+        const auto separator = settings.findChild<QWidget *>(u"remotePollIntervalSeparator"_s);
+        QVERIFY(interval);
+        QVERIFY(separator);
+        QVERIFY(!interval->isHidden());
+        QVERIFY(!separator->isHidden());
+
+        const auto makeAccount = [](const QString &host) {
+            const auto network = new FakeQNAM({});
+            network->setOverride([network](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) {
+                return new FakeErrorReply(operation, request, network, 503);
+            });
+            const auto account = Account::create();
+            account->setUrl(QUrl(u"https://"_s + host));
+            account->setDavUser(u"alice"_s);
+            account->setCredentials(new FakeCredentials(network));
+            return account;
+        };
+
+        auto *polling = manager->addAccount(makeAccount(u"polling.example.invalid"_s));
+        const auto removePolling = qScopeGuard([manager, &polling] {
+            if (polling) {
+                manager->removeAccountState(polling);
+            }
+        });
+        QVERIFY(polling);
+        QVERIFY(!interval->isHidden());
+        QVERIFY(!separator->isHidden());
+
+        const auto pushAccount = makeAccount(u"push.example.invalid"_s);
+        pushAccount->setCapabilities({{u"notify_push"_s, QVariantMap{{u"type"_s, QStringList{u"files"_s}}}}});
+        QVERIFY(pushAccount->capabilities().availablePushNotifications().testFlag(PushNotificationType::Files));
+        auto *push = manager->addAccount(pushAccount);
+        const auto removePush = qScopeGuard([manager, &push] {
+            if (push) {
+                manager->removeAccountState(push);
+            }
+        });
+        QVERIFY(push);
+        QVERIFY(!interval->isHidden());
+        QVERIFY(!separator->isHidden());
+
+        manager->removeAccountState(polling);
+        polling = nullptr;
+        QVERIFY(interval->isHidden());
+        QVERIFY(separator->isHidden());
+
+        manager->removeAccountState(push);
+        push = nullptr;
+        QVERIFY(!interval->isHidden());
+        QVERIFY(!separator->isHidden());
     }
 
     void chosenLocationReceivesTheArchive()

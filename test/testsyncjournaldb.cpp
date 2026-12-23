@@ -16,6 +16,7 @@
 #include "common/syncjournaldb.h"
 #include "common/syncjournalfilerecord.h"
 #include "logger.h"
+#include "syncenginetestutils.h"
 
 using namespace OCC;
 using namespace Qt::StringLiterals;
@@ -400,6 +401,63 @@ private Q_SLOTS:
         QCOMPARE(getEtag("fo"), initialEtag);
         makeEntry("foodir/sub", ItemTypeDirectory);
         QCOMPARE(getEtag("foodir/sub"), initialEtag);
+    }
+
+    void testRemovingFromBlackListSchedulesTreeForRemoteDiscovery()
+    {
+        const auto invalidEtag = QByteArray("_invalid_");
+        const auto initialEtag = QByteArray("etag");
+        _db.clearEtagStorageFilter();
+        auto makeEntry = [&](const QByteArray &path, ItemType type) {
+            SyncJournalFileRecord record;
+            record._modtime = QDateTime::currentSecsSinceEpoch();
+            record._path = path;
+            record._type = type;
+            record._etag = initialEtag;
+            record._remotePerm = RemotePermissions::fromDbValue("RW");
+            QVERIFY(_db.setFileRecord(record));
+        };
+        auto getEtag = [&](const QByteArray &path) {
+            SyncJournalFileRecord record;
+            [[maybe_unused]] const auto result = _db.getFileRecord(path, &record);
+            return record._etag;
+        };
+
+        makeEntry("parent", ItemTypeDirectory);
+        makeEntry("parent/excluded", ItemTypeDirectory);
+        makeEntry("parent/excluded/file", ItemTypeFile);
+        makeEntry("parent/excluded/subdir", ItemTypeDirectory);
+        makeEntry("parent/excluded/subdir/subsubdir", ItemTypeDirectory);
+        makeEntry("parent/excludedsibling", ItemTypeDirectory); // prefix, but not below
+        makeEntry("parent/other", ItemTypeDirectory);
+        makeEntry("unrelated", ItemTypeDirectory);
+
+        // Adding folders to the black list does not touch any etag
+        _db.setSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, {"parent/excluded/", "unrelated/"});
+        QCOMPARE(getEtag("parent"), initialEtag);
+        QCOMPARE(getEtag("parent/excluded"), initialEtag);
+        QCOMPARE(getEtag("parent/excluded/subdir"), initialEtag);
+        QCOMPARE(getEtag("unrelated"), initialEtag);
+
+        // Removing a folder from another list does not touch any etag either
+        _db.setSelectiveSyncList(SyncJournalDb::SelectiveSyncWhiteList, {"parent/other/"});
+        _db.setSelectiveSyncList(SyncJournalDb::SelectiveSyncWhiteList, {});
+        QCOMPARE(getEtag("parent/other"), initialEtag);
+
+        // Removing a folder from the black list invalidates it, its parents and every folder below it
+        _db.setSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, {"unrelated/"});
+        QCOMPARE(getEtag("parent"), invalidEtag);
+        QCOMPARE(getEtag("parent/excluded"), invalidEtag);
+        QCOMPARE(getEtag("parent/excluded/subdir"), invalidEtag);
+        QCOMPARE(getEtag("parent/excluded/subdir/subsubdir"), invalidEtag);
+
+        QCOMPARE(getEtag("parent/excluded/file"), initialEtag);
+        QCOMPARE(getEtag("parent/excludedsibling"), initialEtag);
+        QCOMPARE(getEtag("parent/other"), initialEtag);
+        QCOMPARE(getEtag("unrelated"), initialEtag);
+
+        _db.setSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, {});
+        _db.clearEtagStorageFilter();
     }
 
     void testRecursiveDelete()
@@ -857,9 +915,80 @@ private Q_SLOTS:
         QCOMPARE(*pinStates.rawForPath("orphan"_ba), PinState::Inherited);
     }
 
+    void testSyncFailsWhenFinalJournalCommitRollsBack()
+    {
+        FakeFolder folder{FileInfo{}};
+        const auto directoryPath = u"folder"_s;
+        folder.remoteModifier().mkdir(directoryPath);
+        QVERIFY(folder.syncOnce());
+
+        auto &journal = folder.syncJournal();
+        SyncJournalFileRecord record;
+        QVERIFY(journal.getFileRecord(directoryPath, &record));
+        QVERIFY(record.isValid());
+        const auto previousEtag = record._etag;
+        const auto *const updatedRemote = folder.remoteModifier().find(directoryPath, FileInfo::Invalidate);
+        QVERIFY(updatedRemote);
+        const auto updatedEtag = updatedRemote->etag;
+        QVERIFY(updatedEtag != previousEtag);
+
+        auto &engine = folder.syncEngine();
+        struct JournalProbe
+        {
+            int metadataWrites = 0;
+            int commitAttempts = 0;
+        } probe;
+        const auto hookConnection = connect(&engine, &SyncEngine::started, this, [&] {
+            // An ETag-only directory change does not run a file transfer.
+            // Install after the preliminary commits to reject the propagation phase's final commit.
+            auto *const connection = journal._db.sqliteDb();
+            sqlite3_update_hook(connection,
+                [](void *context, int, const char *, const char *table, sqlite3_int64) {
+                    if (qstrcmp(table, "metadata") == 0) {
+                        ++static_cast<JournalProbe *>(context)->metadataWrites;
+                    }
+                },
+                &probe);
+            sqlite3_commit_hook(connection,
+                [](void *context) {
+                    ++static_cast<JournalProbe *>(context)->commitAttempts;
+                    return 1;
+                },
+                &probe);
+        });
+
+        int genericErrors = 0;
+        connect(&engine, &SyncEngine::syncError, this, [&](const QString &message, ErrorCategory category) {
+            if (!message.isEmpty() && category == ErrorCategory::GenericError) {
+                ++genericErrors;
+            }
+        });
+
+        const auto completed = folder.syncOnce();
+        disconnect(hookConnection);
+        if (auto *const connection = journal._db.sqliteDb()) {
+            sqlite3_commit_hook(connection, nullptr, nullptr);
+            sqlite3_update_hook(connection, nullptr, nullptr);
+        }
+
+        QCOMPARE(probe.metadataWrites, 1);
+        QCOMPARE(probe.commitAttempts, 1);
+        QVERIFY(!completed);
+        QCOMPARE(genericErrors, 1);
+        QVERIFY(journal.getFileRecord(directoryPath, &record));
+        QVERIFY(record.isValid());
+        QCOMPARE(record._etag, previousEtag);
+
+        QVERIFY(folder.syncOnce());
+        QVERIFY(journal.getFileRecord(directoryPath, &record));
+        QVERIFY(record.isValid());
+        QCOMPARE(record._etag, updatedEtag);
+        QCOMPARE(genericErrors, 1);
+    }
+
 private:
     SyncJournalDb _db;
 };
 
-QTEST_APPLESS_MAIN(TestSyncJournalDB)
+QTEST_GUILESS_MAIN(TestSyncJournalDB)
 #include "testsyncjournaldb.moc"

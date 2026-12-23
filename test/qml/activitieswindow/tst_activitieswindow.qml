@@ -23,6 +23,12 @@ Item {
         readonly property var allConflicts: []
 
         signal interactiveActivityReceived()
+        signal copyFilePathRequested(int activityIndex)
+
+        function slotCopySyncFileErrorPath(activityIndex)
+        {
+            copyFilePathRequested(activityIndex);
+        }
     }
 
     QtObject {
@@ -63,6 +69,12 @@ Item {
             signalName: "activeChanged"
         }
 
+        SignalSpy {
+            id: copyFilePathSpy
+            target: fakeActivityModel
+            signalName: "copyFilePathRequested"
+        }
+
         function init()
         {
             activitiesWindow = createTemporaryObject(activitiesWindowComponent, testRoot);
@@ -88,6 +100,60 @@ Item {
             activityListView.positionViewAtEnd();
             compare(activityListView.currentIndex, activityListView.count - 1);
             tryCompare(activityList, "atYBeginning", false);
+        }
+
+        function findCopyPathButton(item)
+        {
+            if (item.icon && item.icon.name === "edit-copy-symbolic") {
+                return item;
+            }
+            for (const child of item.children) {
+                const button = findCopyPathButton(child);
+                if (button) {
+                    return button;
+                }
+            }
+            return null;
+        }
+
+        function test_copyPathButtonFitsAndUsesSourceActivityIndex()
+        {
+            activitiesWindow.width = activitiesWindow.minimumWidth;
+            tryCompare(activitiesWindow, "width", activitiesWindow.minimumWidth);
+
+            const sortedModel = activityListView.model;
+            const path = "Résumé/资料/" + "界".repeat(270) + ".txt";
+            sortedModel.setProperty(0, "type", "Sync");
+            sortedModel.setProperty(0, "message", path);
+            sortedModel.setProperty(0, "copyableSyncFileErrorPath", path);
+            sortedModel.setProperty(0, "activityIndex", 17);
+            sortedModel.setProperty(0, "dateTime", "12:34");
+            sortedModel.setProperty(0, "isDismissable", true);
+            sortedModel.setProperty(1, "type", "Sync");
+            sortedModel.setProperty(1, "message", "Could not complete sync.");
+            activityListView.forceLayout();
+            verify(waitForPolish(activitiesWindow), "Activities window layout did not settle");
+
+            const fileError = activityListView.itemAtIndex(0);
+            const genericError = activityListView.itemAtIndex(1);
+            verify(fileError);
+            verify(genericError);
+            const copyButton = findCopyPathButton(fileError);
+            const genericCopyButton = findCopyPathButton(genericError);
+            verify(copyButton);
+            verify(genericCopyButton);
+            tryCompare(copyButton, "visible", true);
+            tryCompare(genericCopyButton, "visible", false);
+
+            const origin = copyButton.mapToItem(fileError, 0, 0);
+            verify(copyButton.width > 0 && copyButton.height > 0);
+            verify(origin.x >= 0 && origin.x + copyButton.width <= fileError.width);
+            verify(origin.y >= 0 && origin.y + copyButton.height <= fileError.height);
+
+            copyFilePathSpy.clear();
+            mouseClick(copyButton);
+            compare(copyFilePathSpy.count, 1);
+            compare(copyFilePathSpy.signalArguments[0][0], 17);
         }
 
         function test_reopeningResetsViewport()

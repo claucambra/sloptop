@@ -575,6 +575,81 @@ private Q_SLOTS:
     }
 
 
+    void testResumeKeepsChunksWhenListingIsTemporarilyUnavailable()
+    {
+        FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12()};
+        auto &engine = fakeFolder.syncEngine();
+        engine.account()->setCapabilities({ { "dav", QVariantMap{ {"chunking", "1.0"} } } });
+        const auto file = QStringLiteral("A/a0");
+        const int size = 10 * 1000 * 1000;
+        setChunkSize(engine, 1000 * 1000);
+        partialUpload(fakeFolder, file, size);
+
+        const auto savedUpload = engine.journal()->getUploadInfo(file);
+        QVERIFY(savedUpload._valid);
+        const auto chunkFolder = fakeFolder.uploadState().children.first();
+        const auto uploadedSize = std::accumulate(chunkFolder.children.cbegin(), chunkFolder.children.cend(), 0LL,
+            [](qint64 bytes, const FileInfo &chunk) { return bytes + chunk.size; });
+        QVERIFY(uploadedSize > 0);
+
+        bool listingFailed = false;
+        int uploadWriteRequests = 0;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation op, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (!request.url().path().contains(QStringLiteral("/uploads/"))) {
+                return nullptr;
+            }
+            const auto verb = request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray();
+            if (verb == "PROPFIND") {
+                listingFailed = true;
+                return new FakeErrorReply(op, request, &engine, 503);
+            }
+            if (op == QNetworkAccessManager::PutOperation || verb == "MKCOL") {
+                ++uploadWriteRequests;
+            }
+            return nullptr;
+        });
+
+        auto itemStatus = SyncFileItem::NoStatus;
+        int itemHttpCode = 0;
+        const auto completed = connect(&engine, &SyncEngine::itemCompleted, this,
+            [&](const SyncFileItemPtr &item, ErrorCategory) {
+                if (item->_file == file) {
+                    itemStatus = item->_status;
+                    itemHttpCode = item->_httpErrorCode;
+                }
+            });
+        const auto syncSucceeded = fakeFolder.syncOnce();
+        disconnect(completed);
+        QVERIFY(listingFailed);
+        QVERIFY(!syncSucceeded);
+        QCOMPARE(itemStatus, SyncFileItem::NormalError);
+        QCOMPARE(itemHttpCode, 503);
+        QCOMPARE(uploadWriteRequests, 0);
+        const auto retryUpload = engine.journal()->getUploadInfo(file);
+        QVERIFY(retryUpload._valid);
+        QCOMPARE(retryUpload._transferid, savedUpload._transferid);
+        QCOMPARE(fakeFolder.uploadState().children.count(), 1);
+        QCOMPARE(fakeFolder.uploadState().children.first(), chunkFolder);
+
+        // Bypass only the failure backoff in this disposable journal rather than waiting for the retry timer.
+        engine.journal()->wipeErrorBlacklistEntry(file);
+        bool sentChunk = false;
+        bool resentSavedBytes = false;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation op, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (op == QNetworkAccessManager::PutOperation && request.url().path().contains(QStringLiteral("/uploads/"))) {
+                sentChunk = true;
+                resentSavedBytes |= request.rawHeader("OC-Chunk-Offset").toLongLong() < uploadedSize;
+            }
+            return nullptr;
+        });
+        QVERIFY(fakeFolder.syncOnce());
+        QVERIFY(sentChunk);
+        QVERIFY(!resentSavedBytes);
+        QCOMPARE(fakeFolder.uploadState().children.count(), 1);
+        QCOMPARE(fakeFolder.uploadState().children.first().name, chunkFolder.name);
+        QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
+    }
+
     void testResumeServerDeletedChunks() {
 
         FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12()};

@@ -23,6 +23,7 @@
 #include <QNetworkCookie>
 #include <QNetworkProxy>
 #include <QNetworkRequest>
+#include <QPromise>
 #include <QSslSocket>
 #include <QSslCertificate>
 #include <QSslConfiguration>
@@ -463,7 +464,8 @@ public Q_SLOTS:
     void slotHandleSslErrors(QNetworkReply *, QList<QSslError>);
     void setAskUserForMnemonic(const bool ask);
 
-    void listRemoteFolder(QPromise<OCC::PlaceholderCreateInfo> *promise,
+    // A complete listing has one result, including an empty list. Failure has no result.
+    void listRemoteFolder(const QSharedPointer<QPromise<QList<OCC::PlaceholderCreateInfo>>> &promise,
                           const QString &remoteSyncRootPath,
                           const QString &subPath,
                           OCC::SyncJournalDb *journalForFolder);

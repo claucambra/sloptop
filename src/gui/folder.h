@@ -199,6 +199,7 @@ public:
      * switch sync on or off
      */
     void setSyncPaused(bool);
+    void terminateSyncForPause();
 
     [[nodiscard]] bool syncPaused() const;
 
@@ -468,9 +469,12 @@ public Q_SLOTS:
      */
     void removeLocalE2eFiles();
 
+private:
+    enum class FailureStreakUpdate { UseResult, Preserve, Reset, Increment };
+    void slotSyncFinished(bool success, FailureStreakUpdate failureStreakUpdate);
+
 private Q_SLOTS:
     void slotSyncStarted();
-    void slotSyncFinished(bool);
     /*
      * Disconnects all the slots from the FolderWatcher
      * Needs to be called each time a folder is removed
@@ -581,7 +585,13 @@ private:
     FolderDefinition _definition;
     QString _canonicalLocalPath; // As returned with QFileInfo:canonicalFilePath.  Always ends with "/"
 
+    enum class SyncAbortReason { None, Other, Pause };
+    void terminateSync(SyncAbortReason reason);
+    void rememberPausedRunIssues();
+
     SyncResult _syncResult;
+    SyncAbortReason _syncAbortReason = SyncAbortReason::None;
+    FailureStreakUpdate _pausedRunAccounting = FailureStreakUpdate::Preserve;
     QScopedPointer<SyncEngine> _engine;
     QPointer<RequestEtagJob> _requestEtagJob;
     QByteArray _lastEtag;

@@ -8,6 +8,8 @@
  * any purpose.
  */
 
+#include <QFile>
+#include <QScopeGuard>
 #include <QtTest>
 
 #include <sqlite3.h>
@@ -37,6 +39,55 @@ private Q_SLOTS:
         _db.openOrCreateReadWrite(fi.filePath());
         fi.refresh();
         QVERIFY(fi.exists());
+    }
+
+    void testLockedConsistencyCheckKeepsDatabase()
+    {
+#if defined(HAVE_SQLITE3_ENABLE_SHARED_CACHE)
+        // A shared schema lock returns SQLITE_LOCKED without waiting for the busy timeout.
+        // Enable shared cache only in this test process, for the disposable connections below.
+        if (sqlite3_enable_shared_cache(1) != SQLITE_OK) {
+            QSKIP("SQLite shared-cache mode is unavailable");
+        }
+        const auto restoreCacheMode = qScopeGuard([] { sqlite3_enable_shared_cache(0); });
+
+        const auto path = _tempDir.filePath(QStringLiteral("locked.sqlite"));
+        SqlDatabase writer;
+        QVERIFY(writer.openOrCreateReadWrite(path));
+        const auto initialSql = "CREATE TABLE sentinel (value INTEGER); INSERT INTO sentinel VALUES (42);";
+        QCOMPARE(sqlite3_exec(writer.sqliteDb(), initialSql, nullptr, nullptr, nullptr), SQLITE_OK);
+        const auto lockSql = "BEGIN EXCLUSIVE; CREATE TABLE schema_lock (value INTEGER);";
+        QCOMPARE(sqlite3_exec(writer.sqliteDb(), lockSql, nullptr, nullptr, nullptr), SQLITE_OK);
+
+        SqlDatabase contender;
+        QVERIFY(!contender.openOrCreateReadWrite(path));
+        QVERIFY(!contender.isOpen());
+        QVERIFY(QFile::exists(path));
+
+        QCOMPARE(sqlite3_exec(writer.sqliteDb(), "ROLLBACK;", nullptr, nullptr, nullptr), SQLITE_OK);
+        writer.close();
+        QVERIFY(contender.openOrCreateReadWrite(path));
+        SqlQuery sentinel("SELECT value FROM sentinel;", contender);
+        QVERIFY(sentinel.next().hasData);
+        QCOMPARE(sentinel.intValue(0), 42);
+#else
+        QSKIP("SQLite was built without shared-cache support");
+#endif
+    }
+
+    void testNotADatabaseIsStillRecreated()
+    {
+        const auto path = _tempDir.filePath(QStringLiteral("invalid.sqlite"));
+        {
+            QFile invalidFile(path);
+            QVERIFY(invalidFile.open(QIODevice::WriteOnly));
+            const QByteArray invalidContents(512, 'x');
+            QCOMPARE(invalidFile.write(invalidContents), invalidContents.size());
+        }
+
+        SqlDatabase recovered;
+        QVERIFY(recovered.openOrCreateReadWrite(path));
+        QCOMPARE(sqlite3_exec(recovered.sqliteDb(), "CREATE TABLE sentinel (value INTEGER);", nullptr, nullptr, nullptr), SQLITE_OK);
     }
 
     void testCreate() {

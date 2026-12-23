@@ -127,6 +127,7 @@ void FolderMan::unloadFolder(Folder *f)
         return;
     }
 
+    cancelDelayedFolderSchedule(f);
     _socketApi->slotUnregisterPath(f->alias());
 
     _folderMap.remove(f->alias());
@@ -811,7 +812,7 @@ void FolderMan::setSyncPausedForAllFolders(bool paused)
         if (accounts.contains(f->accountState())) {
             f->setSyncPaused(paused);
             if (paused) {
-                f->slotTerminateSync();
+                f->terminateSyncForPause();
             }
         }
     }
@@ -878,39 +879,67 @@ void FolderMan::scheduleFolder(Folder *f)
         syncAgainDelay = std::chrono::seconds(60);
     }
 
-    if (!_scheduledFolders.contains(f)) {
-        if (!f->canSync()) {
-            qCInfo(lcFolderMan) << "Folder is not ready to sync, not scheduled!";
-            _socketApi->slotUpdateFolderView(f);
+    scheduleFolderWithDelay(f, syncAgainDelay);
+}
+
+void FolderMan::scheduleFolderWithDelay(Folder *folder, std::chrono::seconds delay)
+{
+    if (_scheduledFolders.contains(folder)) {
+        qCInfo(lcFolderMan) << "Sync for folder " << folder->alias() << " already scheduled, do not enqueue!";
+        if (delay == std::chrono::seconds::zero()) {
+            startScheduledSyncSoon();
+        } else {
+            qCWarning(lcFolderMan) << "Delaying the next sync run after repeated sync errors" << delay;
+            QTimer::singleShot(delay, this, [this] {
+                startScheduledSyncSoon();
+            });
+        }
+        return;
+    }
+
+    if (!folder->canSync()) {
+        qCInfo(lcFolderMan) << "Folder is not ready to sync, not scheduled!";
+        _socketApi->slotUpdateFolderView(folder);
+        return;
+    }
+
+    if (delay != std::chrono::seconds::zero()) {
+        if (_delayedFolderSchedules.contains(folder)) {
             return;
         }
 
-        if (syncAgainDelay == std::chrono::seconds(0)) {
-            f->prepareToSync();
-            Q_EMIT folderSyncStateChange(f);
-            _scheduledFolders.enqueue(f);
-            Q_EMIT scheduleQueueChanged();
-            startScheduledSyncSoon();
-        } else {
-            qCWarning(lcFolderMan()) << "going to delay the next sync run due to too many synchronization errors" << syncAgainDelay;
-            QTimer::singleShot(syncAgainDelay, this, [this, f] () {
-                f->prepareToSync();
-                Q_EMIT folderSyncStateChange(f);
-                _scheduledFolders.enqueue(f);
-                Q_EMIT scheduleQueueChanged();
-                startScheduledSyncSoon();
-            });
-        }
-    } else {
-        qCInfo(lcFolderMan) << "Sync for folder " << alias << " already scheduled, do not enqueue!";
-        if (syncAgainDelay == std::chrono::seconds(0)) {
-            startScheduledSyncSoon();
-        } else {
-            qCWarning(lcFolderMan()) << "going to delay the next sync run due to too many synchronization errors" << syncAgainDelay;
-            QTimer::singleShot(syncAgainDelay, this, [this] () {
-                startScheduledSyncSoon();
-            });
-        }
+        qCWarning(lcFolderMan) << "Delaying the next sync run after repeated sync errors" << delay;
+        auto *timer = new QTimer(folder);
+        timer->setSingleShot(true);
+        _delayedFolderSchedules.insert(folder, timer);
+        connect(timer, &QTimer::timeout, this, [this, timer, pendingFolder = QPointer<Folder>(folder)] {
+            auto *retryFolder = pendingFolder.data();
+            if (!retryFolder || _delayedFolderSchedules.value(retryFolder) != timer) {
+                return;
+            }
+            cancelDelayedFolderSchedule(retryFolder);
+            if (_folderMap.value(retryFolder->alias()) != retryFolder || !retryFolder->canSync() || _scheduledFolders.contains(retryFolder)) {
+                return;
+            }
+            scheduleFolderWithDelay(retryFolder, std::chrono::seconds::zero());
+        });
+        timer->start(delay);
+        return;
+    }
+
+    cancelDelayedFolderSchedule(folder);
+    folder->prepareToSync();
+    Q_EMIT folderSyncStateChange(folder);
+    _scheduledFolders.enqueue(folder);
+    Q_EMIT scheduleQueueChanged();
+    startScheduledSyncSoon();
+}
+
+void FolderMan::cancelDelayedFolderSchedule(Folder *folder)
+{
+    if (auto *timer = _delayedFolderSchedules.take(folder)) {
+        timer->stop();
+        timer->deleteLater();
     }
 }
 
@@ -930,6 +959,7 @@ void FolderMan::scheduleFolderNext(Folder *f)
         return;
     }
 
+    cancelDelayedFolderSchedule(f);
     _scheduledFolders.removeAll(f);
 
     f->prepareToSync();

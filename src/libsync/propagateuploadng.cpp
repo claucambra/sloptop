@@ -199,7 +199,12 @@ void PropagateUploadFileNG::slotPropfindFinishedWithError()
     QNetworkReply::NetworkError err = job->reply()->error();
     auto httpErrorCode = job->reply()->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     auto status = classifyError(err, httpErrorCode, &propagator()->_anotherSyncNeeded);
-    if (status == SyncFileItem::FatalError) {
+    // An unavailable listing does not mean the server has lost the saved chunks.
+    // Leave the transfer in the journal so the next sync can try to resume it.
+    if (status == SyncFileItem::FatalError || httpErrorCode == 503) {
+        if (httpErrorCode == 503) {
+            _item->_httpErrorCode = httpErrorCode;
+        }
         _item->_requestId = job->requestId();
         propagator()->_activeJobList.removeOne(this);
         abortWithError(status, job->errorStringParsingBody());
