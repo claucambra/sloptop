@@ -812,7 +812,7 @@ void FolderMan::setSyncPausedForAllFolders(bool paused)
         if (accounts.contains(f->accountState())) {
             f->setSyncPaused(paused);
             if (paused) {
-                f->slotTerminateSync();
+                f->terminateSyncForPause();
             }
         }
     }

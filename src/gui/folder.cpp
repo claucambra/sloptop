@@ -99,7 +99,19 @@ Folder::Folder(const FolderDefinition &definition,
     connect(_engine.data(), &SyncEngine::rootFileIdReceived, this, &Folder::rootFileIdReceivedFromSyncEngine);
 
     connect(_engine.data(), &SyncEngine::started, this, &Folder::slotSyncStarted, Qt::QueuedConnection);
-    connect(_engine.data(), &SyncEngine::finished, this, &Folder::slotSyncFinished, Qt::QueuedConnection);
+    connect(_engine.data(), &SyncEngine::finished, this, [this](bool success) {
+        // Capture accounting for this run before a queued completion can see a resumed folder.
+        auto failureStreakUpdate = FailureStreakUpdate::UseResult;
+        if (!success && _syncAbortReason == SyncAbortReason::Pause) {
+            rememberPausedRunIssues();
+            failureStreakUpdate = _pausedRunAccounting;
+        }
+        _syncAbortReason = SyncAbortReason::None;
+        _pausedRunAccounting = FailureStreakUpdate::Preserve;
+        QMetaObject::invokeMethod(this, [this, success, failureStreakUpdate] {
+            slotSyncFinished(success, failureStreakUpdate);
+        }, Qt::QueuedConnection);
+    });
 
     connect(_engine.data(), &SyncEngine::aboutToRemoveAllFiles,
         this, &Folder::slotAboutToRemoveAllFiles);
@@ -402,8 +414,22 @@ SyncResult Folder::syncResult() const
     return _syncResult;
 }
 
+void Folder::rememberPausedRunIssues()
+{
+    if (!_syncResult.errorStrings().isEmpty() && !_silenceErrorsUntilNextSync) {
+        _pausedRunAccounting = FailureStreakUpdate::Increment;
+    } else if (_pausedRunAccounting == FailureStreakUpdate::Preserve
+        && (!_syncResult.errorStrings().isEmpty() || _syncResult.foundFilesNotSynced())) {
+        _pausedRunAccounting = FailureStreakUpdate::Reset;
+    }
+}
+
 void Folder::prepareToSync()
 {
+    // Resume may clear the displayed result while a pause-triggered abort is still in flight.
+    if (_syncAbortReason == SyncAbortReason::Pause) {
+        rememberPausedRunIssues();
+    }
     _syncResult.reset();
     _syncResult.setStatus(SyncResult::NotYetStarted);
 }
@@ -1123,15 +1149,31 @@ bool Folder::isFileExcludedRelative(const QString &relativePath) const
     return _engine->excludedFiles().isExcluded(path() + relativePath, path(), _definition.ignoreHiddenFiles);
 }
 
+void Folder::terminateSyncForPause()
+{
+    terminateSync(SyncAbortReason::Pause);
+}
+
 void Folder::slotTerminateSync()
+{
+    terminateSync(SyncAbortReason::Other);
+}
+
+void Folder::terminateSync(SyncAbortReason reason)
 {
     qCInfo(lcFolder) << "folder " << alias() << " Terminating!";
 
-    if (_engine->isSyncRunning()) {
-        _engine->abort();
-
-        setSyncState(SyncResult::SyncAbortRequested);
+    if (!_engine->isSyncRunning()) {
+        return;
     }
+    if (_syncAbortReason == SyncAbortReason::None) {
+        _syncAbortReason = reason;
+    } else if (reason == SyncAbortReason::Pause) {
+        return;
+    }
+
+    _engine->abort();
+    setSyncState(SyncResult::SyncAbortRequested);
 }
 
 void Folder::wipeForRemoval()
@@ -1208,7 +1250,9 @@ void Folder::startSync(const QStringList &pathList)
 
     if (!reloadExcludes()) {
         slotSyncError(tr("Could not read system exclude file"), ErrorCategory::GenericError);
-        QMetaObject::invokeMethod(this, "slotSyncFinished", Qt::QueuedConnection, Q_ARG(bool, false));
+        QMetaObject::invokeMethod(this, [this] {
+            slotSyncFinished(false, FailureStreakUpdate::UseResult);
+        }, Qt::QueuedConnection);
         return;
     }
 
@@ -1350,7 +1394,7 @@ void Folder::slotSyncStarted()
     Q_EMIT syncStateChange();
 }
 
-void Folder::slotSyncFinished(bool success)
+void Folder::slotSyncFinished(bool success, FailureStreakUpdate failureStreakUpdate)
 {
     qCInfo(lcFolder) << "Client version" << qPrintable(Theme::instance()->version())
                      << " Qt" << qVersion()
@@ -1382,11 +1426,16 @@ void Folder::slotSyncFinished(bool success)
         _syncResult.setStatus(SyncResult::Success);
     }
 
-    // Count the number of syncs that have failed in a row.
-    if (_syncResult.status() == SyncResult::Success
-        || _syncResult.status() == SyncResult::Problem) {
+    // A cleanly cancelled pause is neutral; other results keep their existing accounting.
+    if (failureStreakUpdate == FailureStreakUpdate::UseResult) {
+        const auto status = _syncResult.status();
+        failureStreakUpdate = status == SyncResult::Success || status == SyncResult::Problem
+            ? FailureStreakUpdate::Reset
+            : FailureStreakUpdate::Increment;
+    }
+    if (failureStreakUpdate == FailureStreakUpdate::Reset) {
         _consecutiveFailingSyncs = 0;
-    } else {
+    } else if (failureStreakUpdate == FailureStreakUpdate::Increment) {
         _consecutiveFailingSyncs++;
         qCInfo(lcFolder) << "the last" << _consecutiveFailingSyncs << "syncs failed";
     }
