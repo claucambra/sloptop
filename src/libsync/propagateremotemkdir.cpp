@@ -136,6 +136,10 @@ void PropagateRemoteMkdir::finalizeMkColJob(QNetworkReply::NetworkError err, con
 
     propagator()->_activeJobList.append(this);
     auto propfindJob = new PropfindJob(propagator()->account(), jobPath, this);
+    const bool mustConfirmCollection = _item->_httpErrorCode == 405 && !_uploadEncryptedHelper && !_item->isEncrypted();
+    if (mustConfirmCollection) {
+        propfindJob->requireCollection();
+    }
     propfindJob->setProperties({QByteArrayLiteral("http://owncloud.org/ns:share-types"), QByteArrayLiteral("http://owncloud.org/ns:permissions"), QByteArrayLiteral("http://nextcloud.org/ns:is-mount-root")});
     connect(propfindJob, &PropfindJob::result, this, [this, jobPath](const QVariantMap &result){
         propagator()->_activeJobList.removeOne(this);
@@ -170,13 +174,17 @@ void PropagateRemoteMkdir::finalizeMkColJob(QNetworkReply::NetworkError err, con
             job->start();
         }
     });
-    connect(propfindJob, &PropfindJob::finishedWithError, this, [this] (QNetworkReply *reply) {
+    connect(propfindJob, &PropfindJob::finishedWithError, this, [this, mustConfirmCollection] (QNetworkReply *reply) {
         const auto err = reply ? reply->error() : QNetworkReply::NetworkError::UnknownNetworkError;
         propagator()->_activeJobList.removeOne(this);
         const auto httpStatus = reply ? reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() : 0;
-        _item->_errorString = httpStatus > 0
-            ? tr("Could not retrieve metadata for remote folder %1 (HTTP %2).").arg(_item->_file).arg(httpStatus)
-            : tr("Could not retrieve metadata for remote folder %1.").arg(_item->_file);
+        if (mustConfirmCollection && httpStatus == 207) {
+            _item->_errorString = tr("Could not confirm that %1 is a remote folder.").arg(_item->_file);
+        } else {
+            _item->_errorString = httpStatus > 0
+                ? tr("Could not retrieve metadata for remote folder %1 (HTTP %2).").arg(_item->_file).arg(httpStatus)
+                : tr("Could not retrieve metadata for remote folder %1.").arg(_item->_file);
+        }
         done(SyncFileItem::NormalError, _item->_errorString, errorCategoryFromNetworkError(err));
     });
     propfindJob->start();
