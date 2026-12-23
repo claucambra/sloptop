@@ -100,6 +100,133 @@ private Q_SLOTS:
         }
     }
 
+    void testRemoteMkdirConfirmsCollectionAfter405_data()
+    {
+        QTest::addColumn<bool>("remoteIsFolder");
+        QTest::addColumn<QByteArray>("resourceType");
+        QTest::addColumn<QByteArray>("propertyStatus");
+        QTest::addColumn<bool>("absoluteHref");
+        QTest::addColumn<bool>("wrongAuthority");
+        QTest::addColumn<bool>("shouldSucceed");
+
+        const auto collection = QByteArrayLiteral("<d:resourcetype><d:collection/></d:resourcetype>");
+        const auto ok = QByteArrayLiteral("HTTP/1.1 200 OK");
+        QTest::newRow("existing-file") << false << QByteArrayLiteral("<d:resourcetype/>") << ok << false << false << false;
+        QTest::newRow("existing-collection") << true << collection << ok << false << false << true;
+        QTest::newRow("same-authority-absolute") << true << collection << ok << true << false << true;
+        QTest::newRow("missing-type") << true << QByteArray() << ok << false << false << false;
+        QTest::newRow("failed-type-propstat") << true << collection << QByteArrayLiteral("HTTP/1.1 404 Not Found") << false << false << false;
+        QTest::newRow("malformed-status") << true << collection << QByteArrayLiteral("HTTP/1.1 +200 OK") << false << false << false;
+        QTest::newRow("duplicate-type") << true << (collection + QByteArrayLiteral("<d:resourcetype/>")) << ok << false << false << false;
+        QTest::newRow("different-authority") << true << collection << ok << false << true << false;
+    }
+
+    void testRemoteMkdirConfirmsCollectionAfter405()
+    {
+        QFETCH(bool, remoteIsFolder);
+        QFETCH(QByteArray, resourceType);
+        QFETCH(QByteArray, propertyStatus);
+        QFETCH(bool, absoluteHref);
+        QFETCH(bool, wrongAuthority);
+        QFETCH(bool, shouldSucceed);
+
+        const auto path = u"new folder"_s;
+        constexpr qint64 remoteFileSize = 12;
+        constexpr auto remoteContent = 'R';
+        FakeFolder folder{FileInfo{}};
+        folder.localModifier().mkdir(path);
+
+        int mkdirRequests = 0;
+        int metadataRequests = 0;
+        bool requestedType = false;
+        bool usedEscapedPath = false;
+        bool requestHadUserInfo = false;
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *outgoingData) -> QNetworkReply * {
+            if (getFilePathFromUrl(request.url()) != path) {
+                return nullptr;
+            }
+            const auto verb = request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray();
+            if (verb == "MKCOL") {
+                if (++mkdirRequests == 1) {
+                    // A second writer creates a resource after discovery, just before our MKCOL.
+                    if (remoteIsFolder) {
+                        folder.remoteModifier().mkdir(path);
+                    } else {
+                        folder.remoteModifier().insert(path, remoteFileSize, remoteContent);
+                    }
+                }
+                return new FakeErrorReply(operation, request, this, 405);
+            }
+            if (verb != "PROPFIND" || request.rawHeader("Depth") != "0") {
+                return nullptr;
+            }
+
+            ++metadataRequests;
+            requestedType = outgoingData && outgoingData->peek(outgoingData->bytesAvailable()).contains("<d:resourcetype />");
+            auto href = request.url().path(QUrl::FullyEncoded).toUtf8();
+            usedEscapedPath = href.endsWith("new%20folder");
+            requestHadUserInfo = !request.url().userInfo().isEmpty();
+            if (absoluteHref) {
+                href = request.url().adjusted(QUrl::RemoveUserInfo).toEncoded();
+            } else if (wrongAuthority) {
+                href.prepend("http://different.invalid");
+            }
+            href += '/';
+
+            QByteArray body = "<d:multistatus xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\">"
+                              "<d:response><d:href>" + href + "</d:href>"
+                              "<d:propstat><d:prop><oc:permissions>RGDNVCK</oc:permissions></d:prop>"
+                              "<d:status>HTTP/1.1 200 OK</d:status></d:propstat>";
+            if (!resourceType.isEmpty()) {
+                body += "<d:propstat><d:prop>" + resourceType + "</d:prop><d:status>" + propertyStatus
+                    + "</d:status></d:propstat>";
+            }
+            body += "</d:response><d:responsedescription>Existing resource</d:responsedescription></d:multistatus>";
+
+            auto *reply = new FakePropfindReply(folder.remoteModifier(), operation, request, this);
+            reply->payload = body;
+            return reply;
+        });
+
+        ItemCompletedSpy completed(folder);
+        QCOMPARE(folder.syncOnce(), shouldSucceed);
+        QCOMPARE(mkdirRequests, 1);
+        QCOMPARE(metadataRequests, 1);
+        QVERIFY(requestedType);
+        QVERIFY(usedEscapedPath);
+        if (absoluteHref) {
+            QVERIFY(requestHadUserInfo);
+        }
+
+        const auto item = completed.findItem(path);
+        QVERIFY(item);
+        QCOMPARE(item->_httpErrorCode, 405);
+        QCOMPARE(item->_status, shouldSucceed ? SyncFileItem::Success : SyncFileItem::NormalError);
+        if (!shouldSucceed) {
+            QVERIFY(item->_errorString.contains(u"Could not confirm"_s));
+        }
+
+        SyncJournalFileRecord record;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &record));
+        QCOMPARE(record.isValid(), shouldSucceed);
+        if (shouldSucceed) {
+            QVERIFY(record.isDirectory());
+        }
+
+        const QDir localFolder(folder.localPath() + path);
+        QVERIFY(localFolder.exists());
+        QVERIFY(localFolder.isEmpty());
+        const auto *remote = folder.remoteModifier().find(path);
+        QVERIFY(remote);
+        QCOMPARE(remote->isDir, remoteIsFolder);
+        if (remoteIsFolder) {
+            QVERIFY(remote->children.isEmpty());
+        } else {
+            QCOMPARE(remote->size, remoteFileSize);
+            QCOMPARE(remote->contentChar, remoteContent);
+        }
+    }
+
     void testParseException()
     {
         QNetworkRequest request;

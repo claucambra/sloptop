@@ -202,6 +202,9 @@ public:
     void setProperties(QList<QByteArray> properties);
     [[nodiscard]] QList<QByteArray> properties() const;
 
+    // For callers that must confirm this resource is a DAV collection.
+    void requireCollection();
+
 Q_SIGNALS:
     void result(const QVariantMap &values);
     void finishedWithError(QNetworkReply *reply = nullptr);
@@ -215,6 +218,7 @@ private:
     static QVariantList processSystemTagsInPropfindDomDocument(const QDomDocument &domDocument);
 
     QList<QByteArray> _properties;
+    bool _requireCollection = false;
 };
 
 #ifndef TOKEN_AUTH_ONLY
