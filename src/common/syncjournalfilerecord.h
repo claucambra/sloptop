@@ -112,6 +112,7 @@ public:
     Category _errorCategory = Category::Normal;
 
     qint64 _lastTryModtime = 0;
+    qint64 _lastTryUploadSize = -1; // Unknown for legacy entries and non-upload operations.
     QByteArray _lastTryEtag;
 
     /// The last time the operation was attempted (in s since epoch).

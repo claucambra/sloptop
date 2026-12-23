@@ -382,6 +382,69 @@ private Q_SLOTS:
         QVERIFY(completeSpy.findItem("nopermissions/A")->_errorString.contains("File is not accessible on the server"));
     }
 
+    void testFreshQuotaForNewUpload_data()
+    {
+        QTest::addColumn<qint64>("cachedQuota");
+        QTest::addColumn<QString>("freshQuota");
+        QTest::addColumn<bool>("expectUpload");
+        QTest::newRow("space-freed") << qint64(0) << u"1024"_s << true;
+        QTest::newRow("unlimited") << qint64(0) << u"-3"_s << true;
+        QTest::newRow("space-exhausted") << qint64(1024) << u"0"_s << false;
+        QTest::newRow("unknown") << qint64(0) << u"invalid"_s << false;
+    }
+
+    void testFreshQuotaForNewUpload()
+    {
+        QFETCH(qint64, cachedQuota);
+        QFETCH(QString, freshQuota);
+        QFETCH(bool, expectUpload);
+        FakeFolder fakeFolder{FileInfo{}};
+        auto &remote = fakeFolder.remoteModifier();
+        const auto folder = u"A/B"_s;
+        const QString upload = folder + u"/new-local.txt"_s;
+        constexpr qint64 fileSize = 64;
+
+        remote.mkdir(u"A"_s);
+        remote.mkdir(folder);
+        QVERIFY(fakeFolder.syncOnce());
+
+        auto &journal = fakeFolder.syncJournal();
+        SyncJournalFileRecord folderRecord;
+        QVERIFY(journal.getFileRecord(folder, &folderRecord));
+        QVERIFY(folderRecord.isValid());
+        folderRecord._folderQuota.bytesAvailable = cachedQuota;
+        QVERIFY(journal.setFileRecord(folderRecord));
+        QVERIFY(journal.commit(u"seed containing-folder quota"_s));
+
+        fakeFolder.localModifier().insert(upload, fileSize, 'q');
+        // Change the nested ETag so the new quota is observed in a real listing.
+        remote.insert(folder + u"/remote-change.txt"_s);
+        remote.find(folder)->folderQuota.setBytesAvailableString(freshQuota);
+        QVERIFY(!remote.find(upload));
+
+        bool listedContainingFolder = false;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            auto path = getFilePathFromUrl(request.url());
+            if (path.endsWith(u'/')) {
+                path.chop(1);
+            }
+            if (path == folder && request.attribute(QNetworkRequest::CustomVerbAttribute).toString() == u"PROPFIND"_s
+                && request.rawHeader("Depth") == "1") {
+                listedContainingFolder = true;
+            }
+            return nullptr;
+        });
+
+        QCOMPARE(fakeFolder.syncOnce(), expectUpload);
+        QVERIFY(listedContainingFolder);
+        const auto *uploaded = remote.find(upload);
+        QCOMPARE(uploaded != nullptr, expectUpload);
+        if (expectUpload) {
+            QCOMPARE(uploaded->size, fileSize);
+            QCOMPARE(uploaded->contentChar, 'q');
+        }
+    }
+
     void testQuotaReportedAsDouble()
     {
         FakeFolder fakeFolder{ FileInfo() };

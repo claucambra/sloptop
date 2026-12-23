@@ -8,6 +8,7 @@
 #define FOLDERMAN_H
 
 #include <QByteArray>
+#include <QHash>
 #include <QObject>
 #include <QQueue>
 #include <QList>
@@ -354,6 +355,9 @@ private:
     /* unloads a folder object, does not delete it */
     void unloadFolder(Folder *);
 
+    void scheduleFolderWithDelay(Folder *folder, std::chrono::seconds delay);
+    void cancelDelayedFolderSchedule(Folder *folder);
+
     /** Will start a sync after a bit of delay. */
     void startScheduledSyncSoon();
 
@@ -402,6 +406,7 @@ private:
 
     /// Scheduled folders that should be synced as soon as possible
     QQueue<Folder *> _scheduledFolders;
+    QHash<Folder *, QTimer *> _delayedFolderSchedules;
 
     /// Picks the next scheduled folder and starts the sync
     QTimer _startScheduledSyncTimer;
