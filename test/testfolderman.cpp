@@ -19,6 +19,7 @@
 #include <QtTest>
 #include <qglobal.h>
 
+#include <iterator>
 #include <memory>
 
 #include "QtTest/qtestcase.h"
@@ -1313,6 +1314,86 @@ private Q_SLOTS:
         QTRY_COMPARE(finished.count(), 3);
         QCOMPARE(folder->syncResult().status(), SyncResult::Success);
         QCOMPARE(folder->consecutiveFailingSyncs(), 0);
+    }
+
+    void testRetryDelayFollowsConsecutiveFailures()
+    {
+        QTemporaryDir configDir;
+        QTemporaryDir localDir;
+        QVERIFY(configDir.isValid());
+        QVERIFY(localDir.isValid());
+        QVERIFY(ConfigFile::setConfDir(configDir.path()));
+        QFile excludeFile(ConfigFile().excludeFile(ConfigFile::UserScope));
+        QVERIFY(excludeFile.open(QIODevice::WriteOnly));
+        excludeFile.close();
+
+        FolderMan::resetInstance();
+        FakeFolder fakeServer{FileInfo{}};
+        const auto resetFolderMan = qScopeGuard([] {
+            FolderMan::resetInstance();
+        });
+        auto *const folderMan = FolderMan::instance();
+        folderMan->setSyncEnabled(false);
+        auto definition = folderDefinition(localDir.path());
+        definition.targetPath.clear();
+        auto *const folder = folderMan->addFolder(&fakeServer.accountState(), definition);
+        QVERIFY(folder);
+        QVERIFY(folder->canSync());
+
+        int unavailableReplies = 0;
+        fakeServer.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            const bool rootListing = request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray() == "PROPFIND"
+                && request.rawHeader("Depth") == "1" && getFilePathFromUrl(request.url()).isEmpty();
+            if (rootListing) {
+                ++unavailableReplies;
+                return new FakeErrorReply(operation, request, this, 503);
+            }
+            return nullptr;
+        });
+        const auto resetOverride = qScopeGuard([&fakeServer] {
+            fakeServer.setServerOverride({});
+        });
+
+        constexpr int expectedDelaysMs[] = {0, 0, 0, 10'000, 10'000, 30'000, 30'000, 60'000, 60'000, 0};
+        constexpr auto recoveryRun = static_cast<int>(std::size(expectedDelaysMs)) - 1;
+        QSignalSpy finished(folder, &Folder::syncFinished);
+
+        const auto clearScheduledRetry = [&] {
+            folderMan->_scheduledFolders.removeAll(folder);
+            folderMan->cancelDelayedFolderSchedule(folder);
+            folderMan->_startScheduledSyncTimer.stop();
+        };
+
+        for (int run = 0; run <= recoveryRun; ++run) {
+            const bool recovering = run == recoveryRun;
+            if (recovering) {
+                fakeServer.setServerOverride({});
+            }
+            if (run > 0) {
+                folder->prepareToSync();
+                folder->startSync();
+                QTRY_COMPARE(finished.count(), run);
+                QCOMPARE(folder->syncResult().status(), recovering ? SyncResult::Success : SyncResult::Error);
+            }
+            QCOMPARE(unavailableReplies, recovering ? run - 1 : run);
+            QCOMPARE(folder->consecutiveFailingSyncs(), recovering ? 0 : run);
+
+            // Inspect the scheduling decision without waiting for any retry timer to expire.
+            clearScheduledRetry();
+            folderMan->scheduleFolder(folder);
+            const int expectedDelayMs = expectedDelaysMs[run];
+            auto *const retryTimer = folderMan->_delayedFolderSchedules.value(folder);
+            if (expectedDelayMs == 0) {
+                QCOMPARE(folderMan->scheduleQueue().count(folder), 1);
+                QVERIFY(!retryTimer);
+            } else {
+                QVERIFY(!folderMan->scheduleQueue().contains(folder));
+                QVERIFY(retryTimer);
+                QVERIFY(retryTimer->isActive());
+                QCOMPARE(retryTimer->interval(), expectedDelayMs);
+            }
+            clearScheduledRetry();
+        }
     }
 
     void testTrayOverallStatusWithPausedFolder_data()
