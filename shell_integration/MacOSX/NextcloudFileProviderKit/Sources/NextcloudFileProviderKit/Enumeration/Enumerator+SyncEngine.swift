@@ -232,6 +232,7 @@ extension Enumerator {
         domain: NSFileProviderDomain? = nil,
         enumeratedItemIdentifier: NSFileProviderItemIdentifier? = nil,
         expectedDirectoryOcId: String? = nil,
+        requiresDirectoryTarget: Bool = false,
         depth: EnumerateDepth = .targetAndDirectChildren,
         taskHandler: @Sendable @escaping (URLSessionTask) -> Void = { _ in },
         isCancelled: @Sendable @escaping () -> Bool = { Task.isCancelled },
@@ -323,6 +324,17 @@ extension Enumerator {
             let target = files.first { files.isDirectoryToRead($0, directoryToRead: serverUrl) }?.toItemMetadata()
             guard let target, target.directory, target.ocId == expectedDirectoryOcId, target.account == account.ncKitAccount else {
                 logger.error("Read directory no longer matches the download's item.", [.item: expectedDirectoryOcId, .url: serverUrl])
+                return RemoteReadResult(error: .invalidData)
+            }
+        }
+
+        // Parent recovery must not cache a file that has taken the old directory's path.
+        // Leave valid directory responses to the existing path and alias reconciliation.
+        if requiresDirectoryTarget {
+            guard depth == .target, files.count == 1, let target = files.first,
+                  target.directory, !target.ocId.isEmpty
+            else {
+                logger.error("Parent lookup did not return a single directory with an identifier.", [.url: serverUrl])
                 return RemoteReadResult(error: .invalidData)
             }
         }
