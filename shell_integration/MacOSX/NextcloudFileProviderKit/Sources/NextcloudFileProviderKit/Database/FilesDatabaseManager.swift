@@ -851,6 +851,15 @@ public final class FilesDatabaseManager: Sendable {
         }
     }
 
+    /// Persist a created directory before returning it to File Provider.
+    func persistCreatedDirectory(_ metadata: SendableItemMetadata) async throws {
+        try await writer.writeWithoutTransaction { db in
+            try self.writeTransaction(in: db, durability: .full) { db in
+                try self.insertItemMetadata(metadata, in: db)
+            }
+        }
+    }
+
     /// Save the item metadata returned by the server. Roll back the write if cancellation is detected before commit.
     func addItemMetadataFromRemoteRead(
         _ metadata: SendableItemMetadata,
