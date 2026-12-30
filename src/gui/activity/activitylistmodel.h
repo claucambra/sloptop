@@ -224,7 +224,11 @@ private:
     [[nodiscard]] QList<int> selectRecentActivityPreviewRows(QList<int> candidateRows, int limit) const;
     [[nodiscard]] QVariantList recentActivityPreviewDataForRows(const QList<int> &rows) const;
     [[nodiscard]] QVariantList buildNotificationPreviewData() const;
-    void setRecentActivityPreviewRows(const QList<int> &rows);
+    enum class PreviewUpdateMode {
+        Immediate,
+        Deferred,
+    };
+    void setRecentActivityPreviewRows(const QList<int> &rows, PreviewUpdateMode mode = PreviewUpdateMode::Immediate);
     void refreshNotificationPreviewData();
     void refreshPreviewData();
 
@@ -236,6 +240,7 @@ private:
     ActivityList _conflictsList;
     ActivityList _finalList;
     QVariantList _recentActivityPreviewData;
+    QTimer _recentActivityPreviewTimer{this};
     // Rows of _finalList shown in _recentActivityPreviewData, newest first
     QList<int> _recentActivityPreviewRows;
     QVariantList _notificationPreviewData;

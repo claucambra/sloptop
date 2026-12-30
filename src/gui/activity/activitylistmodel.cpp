@@ -69,7 +69,7 @@ QVariantList withRelativePreviewTimes(QVariantList previews)
 }
 
 ActivityListModel::ActivityListModel(QObject *parent)
-    : QAbstractListModel(parent)
+    : ActivityListModel(nullptr, parent)
 {
 }
 
@@ -78,6 +78,10 @@ ActivityListModel::ActivityListModel(AccountState *accountState,
     : QAbstractListModel(parent)
     , _accountState(accountState)
 {
+    _recentActivityPreviewTimer.setSingleShot(true);
+    _recentActivityPreviewTimer.setInterval(500);
+    connect(&_recentActivityPreviewTimer, &QTimer::timeout, this, &ActivityListModel::recentActivityPreviewDataChanged);
+
     if (_accountState) {
         connect(_accountState, &AccountState::stateChanged,
                 this, &ActivityListModel::accountStateChanged);
@@ -591,12 +595,24 @@ QVariantList ActivityListModel::buildNotificationPreviewData() const
     return notifications;
 }
 
-void ActivityListModel::setRecentActivityPreviewRows(const QList<int> &rows)
+void ActivityListModel::setRecentActivityPreviewRows(const QList<int> &rows, PreviewUpdateMode mode)
 {
     _recentActivityPreviewRows = rows;
     const auto recentActivityPreviewData = recentActivityPreviewDataForRows(rows);
-    if (_recentActivityPreviewData != recentActivityPreviewData) {
-        _recentActivityPreviewData = recentActivityPreviewData;
+    const auto changed = _recentActivityPreviewData != recentActivityPreviewData;
+    _recentActivityPreviewData = recentActivityPreviewData;
+
+    if (mode == PreviewUpdateMode::Deferred) {
+        // Coalesce append notifications without delaying them indefinitely during a busy sync.
+        if (changed && !_recentActivityPreviewTimer.isActive()) {
+            _recentActivityPreviewTimer.start();
+        }
+        return;
+    }
+
+    const auto pending = _recentActivityPreviewTimer.isActive();
+    _recentActivityPreviewTimer.stop();
+    if (changed || pending) {
         Q_EMIT recentActivityPreviewDataChanged();
     }
 }
@@ -789,7 +805,8 @@ void ActivityListModel::addEntriesToActivityList(const ActivityList &activityLis
     // The newest recent activities are among the ones already previewed and the appended candidates,
     // which keeps adding a synced file independent of the list length.
     if (const auto appendedCandidateRows = recentActivityPreviewCandidateRows(startRow); !appendedCandidateRows.isEmpty()) {
-        setRecentActivityPreviewRows(selectRecentActivityPreviewRows(_recentActivityPreviewRows + appendedCandidateRows, defaultRecentActivityPreviewCount));
+        setRecentActivityPreviewRows(selectRecentActivityPreviewRows(_recentActivityPreviewRows + appendedCandidateRows, defaultRecentActivityPreviewCount),
+            PreviewUpdateMode::Deferred);
     }
     if (std::ranges::any_of(filteredList, [](const auto &activity) {
             return activity.isNotificationPreviewCandidate();
