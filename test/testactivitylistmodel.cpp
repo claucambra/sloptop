@@ -530,6 +530,56 @@ private Q_SLOTS:
         QCOMPARE(previewedFiles(), (QStringList{u"t45.txt"_s, u"t40.txt"_s, u"t40b.txt"_s, u"t35.txt"_s, u"t30.txt"_s}));
     }
 
+    void testPreviewData_appendedActivities_coalescesChanges()
+    {
+        const auto model = testingALM();
+        const auto baseTime = QDateTime::currentDateTime();
+        const auto addSyncedFile = [&](const int id) {
+            auto syncedFile = exampleSyncFileItemActivity(accountState->account()->displayName(), accountState->account()->url(), id);
+            syncedFile._file = u"file%1.txt"_s.arg(id);
+            syncedFile._dateTime = baseTime.addSecs(id);
+            model->addSyncFileItemToActivityList(syncedFile);
+        };
+
+        QSignalSpy previewChanges(model.data(), &OCC::ActivityListModel::recentActivityPreviewDataChanged);
+        QSignalSpy listChanges(model.data(), &OCC::ActivityListModel::activityListChanged);
+        for (auto id = 1; id <= 3; ++id) {
+            addSyncedFile(id);
+        }
+
+        QCOMPARE(model->rowCount(), 3);
+        QCOMPARE(listChanges.size(), 3);
+        QCOMPARE(previewChanges.size(), 0);
+        const auto previews = model->recentActivityPreviewData();
+        QCOMPARE(previews.size(), 3);
+        for (auto index = 0; index < previews.size(); ++index) {
+            const auto preview = previews.at(index).toMap();
+            QCOMPARE(preview.value(u"activityIndex"_s).toInt(), 2 - index);
+            QCOMPARE(preview.value(u"title"_s).toString(), u"file%1.txt"_s.arg(3 - index));
+        }
+        QTRY_COMPARE(previewChanges.size(), 1);
+
+        // Removing a non-previewed item must still flush the pending append notification.
+        addSyncedFile(4);
+        const auto ignoredFile = exampleFileIgnoredActivity(accountState->account()->displayName(), {}, 100);
+        model->addErrorToActivityList(ignoredFile, OCC::ActivityListModel::ErrorType::SyncError);
+        QCOMPARE(previewChanges.size(), 1);
+        model->removeActivityFromActivityList(ignoredFile);
+        QCOMPARE(previewChanges.size(), 2);
+        QCOMPARE(model->recentActivityPreviewData().first().toMap().value(u"activityIndex"_s).toInt(), 3);
+        QTest::qWait(750);
+        QCOMPARE(previewChanges.size(), 2);
+
+        addSyncedFile(5);
+        QCOMPARE(previewChanges.size(), 2);
+        model->slotRemoveAccount();
+        QCOMPARE(previewChanges.size(), 3);
+        QCOMPARE(model->rowCount(), 0);
+        QVERIFY(model->recentActivityPreviewData().isEmpty());
+        QTest::qWait(750);
+        QCOMPARE(previewChanges.size(), 3);
+    }
+
     void testPreviewData_mixedTimestampRepresentations_preservesOrdering()
     {
         const auto model = testingALM();
