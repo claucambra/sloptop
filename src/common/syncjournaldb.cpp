@@ -2473,6 +2473,10 @@ void SyncJournalDb::setSelectiveSyncList(SyncJournalDb::SelectiveSyncListType ty
     if (type == SelectiveSyncBlackList) {
         auto ok = false;
         const auto oldList = getSelectiveSyncList(type, &ok);
+        if (!ok) {
+            qCWarning(lcDb) << "Could not read the previous selective sync list";
+            return;
+        }
         for (const auto &path : oldList) {
             if (!list.contains(path)) {
                 removedFromBlackList.append(path);
@@ -2480,23 +2484,84 @@ void SyncJournalDb::setSelectiveSyncList(SyncJournalDb::SelectiveSyncListType ty
         }
     }
 
-    startTransaction();
-
-    //first, delete all entries of this type
-    SqlQuery delQuery("DELETE FROM selectivesync WHERE type == ?1", _db);
-    delQuery.bindValue(1, int(type));
-    if (!delQuery.exec()) {
-        qCWarning(lcDb) << "SQL error when deleting selective sync list" << list << delQuery.error();
+    auto *const connection = _db.sqliteDb();
+    if (!connection) {
+        return;
     }
 
-    SqlQuery insQuery("INSERT INTO selectivesync VALUES (?1, ?2)", _db);
-    for (const auto &path : list) {
-        insQuery.reset_and_clear_bindings();
-        insQuery.bindValue(1, path);
-        insQuery.bindValue(2, int(type));
-        if (!insQuery.exec()) {
-            qCWarning(lcDb) << "SQL error when inserting into selective sync" << type << path << delQuery.error();
+    const auto discardTransaction = [this, connection] {
+        // A failed savepoint recovery must never commit a partially replaced list.
+        qCCritical(lcDb) << "Could not restore the selective sync transaction; discarding uncommitted journal changes";
+        if (!sqlite3_get_autocommit(connection)) {
+            if (const auto result = sqlite3_exec(connection, "ROLLBACK", nullptr, nullptr, nullptr); result != SQLITE_OK) {
+                qCCritical(lcDb) << "Could not roll back the journal transaction:" << sqlite3_errmsg(connection);
+            }
         }
+        // SyncJournalDb::close() commits; close the underlying database directly instead.
+        _db.close();
+        _transaction = 0;
+        _totalChangesAfterStaleFlagsCleanup.reset();
+        _checksymTypeCache.clear();
+        _metadataTableIsEmpty = false;
+        clearEtagStorageFilter();
+    };
+
+    startTransaction();
+    if (_transaction != 1 || sqlite3_get_autocommit(connection)) {
+        qCWarning(lcDb) << "Could not start a transaction for the selective sync list";
+        if (_transaction == 1) {
+            discardTransaction();
+        }
+        return;
+    }
+
+    const auto executeStatement = [this](const QByteArray &sql) {
+        SqlQuery query(_db);
+        return query.prepare(sql, /*allow_failure=*/true) == SQLITE_OK && query.exec();
+    };
+
+    if (!executeStatement("SAVEPOINT replace_selective_sync_list")) {
+        if (sqlite3_get_autocommit(connection)) {
+            discardTransaction();
+        }
+        return;
+    }
+
+    const auto replaceList = [&] {
+        SqlQuery delQuery(_db);
+        if (delQuery.prepare("DELETE FROM selectivesync WHERE type == ?1", /*allow_failure=*/true) != SQLITE_OK) {
+            return false;
+        }
+        delQuery.bindValue(1, int(type));
+        if (!delQuery.exec()) {
+            qCWarning(lcDb) << "SQL error when deleting selective sync list" << list << delQuery.error();
+            return false;
+        }
+
+        SqlQuery insQuery(_db);
+        if (insQuery.prepare("INSERT INTO selectivesync VALUES (?1, ?2)", /*allow_failure=*/true) != SQLITE_OK) {
+            return false;
+        }
+        for (const auto &path : list) {
+            insQuery.reset_and_clear_bindings();
+            insQuery.bindValue(1, path);
+            insQuery.bindValue(2, int(type));
+            if (!insQuery.exec()) {
+                qCWarning(lcDb) << "SQL error when inserting into selective sync" << type << path << insQuery.error();
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (!replaceList() || !executeStatement("RELEASE SAVEPOINT replace_selective_sync_list")) {
+        // Roll back only this replacement, not unrelated writes in the outer transaction.
+        _totalChangesAfterStaleFlagsCleanup.reset();
+        if (sqlite3_get_autocommit(connection) || !executeStatement("ROLLBACK TO SAVEPOINT replace_selective_sync_list")
+            || !executeStatement("RELEASE SAVEPOINT replace_selective_sync_list")) {
+            discardTransaction();
+        }
+        return;
     }
 
     for (const auto &path : std::as_const(removedFromBlackList)) {
