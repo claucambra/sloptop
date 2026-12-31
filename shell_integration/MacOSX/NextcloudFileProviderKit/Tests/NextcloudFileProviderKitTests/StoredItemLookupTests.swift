@@ -7,6 +7,7 @@ import Foundation
 @testable import NextcloudFileProviderKit
 import NextcloudFileProviderKitMocks
 @testable import NextcloudKit
+import os
 import Testing
 
 struct StoredItemLookupTests {
@@ -180,5 +181,138 @@ extension BlockSyncTests {
             #expect(MockHTTPURLProtocol.requests(for: parentURL).isEmpty)
             #expect(manager.itemMetadata(identifier) == nil)
         }
+    }
+
+    private struct DeleteOptionsRows {
+        let identifier: NSFileProviderItemIdentifier
+        let child: SendableItemMetadata
+        let folderBefore: SendableItemMetadata
+        let childBefore: SendableItemMetadata?
+    }
+
+    private func makeDeleteOptionsRows(
+        account: Account,
+        manager: FilesDatabaseManager,
+        hasKnownChild: Bool
+    ) throws -> DeleteOptionsRows {
+        let identifier = NSFileProviderItemIdentifier("folder")
+        var folder = DatabaseTestSuites.makeFile(ocId: identifier.rawValue, fileName: "folder", account: account)
+        folder.directory = true
+        folder.visitedDirectory = hasKnownChild
+        folder.uploaded = true
+        folder.etag = "folder-etag"
+        folder.fileId = "1234"
+        try manager.insertForTesting(folder)
+        try #require(manager.parentItemIdentifierFromMetadata(folder) == .rootContainer)
+
+        let child = DatabaseTestSuites.makeFile(
+            ocId: "child",
+            fileName: "child.txt",
+            serverUrl: folder.remotePath(),
+            account: account
+        )
+        if hasKnownChild {
+            try manager.insertForTesting(child)
+        }
+        let folderBefore = try #require(manager.itemMetadata(identifier))
+        let childBefore = manager.itemMetadata(ocId: child.ocId)
+        try #require((childBefore != nil) == hasKnownChild)
+        return DeleteOptionsRows(
+            identifier: identifier,
+            child: child,
+            folderBefore: folderBefore,
+            childBefore: childBefore
+        )
+    }
+
+    private func installDeleteOptionsHandlers(
+        host: String,
+        account: Account,
+        requests: OSAllocatedUnfairLock<[URLRequest]>
+    ) throws {
+        let capabilitiesURL = try #require(URL(string: account.serverUrl + "/ocs/v1.php/cloud/capabilities"))
+        let capabilities = Data((
+            #"{"ocs":{"meta":{"status":"ok","statuscode":100,"message":"OK"},"# +
+                #""data":{"version":{"string":"32.0.5","minor":0,"micro":5,"major":32},"capabilities":{}}}}"#
+        ).utf8)
+        MockHTTPURLProtocol.setHandlers(
+            forHost: host,
+            start: { http in
+                requests.withLock { $0.append(http.request) }
+                if http.request.url == capabilitiesURL {
+                    http.respond(status: 200, headers: ["Content-Type": "application/json"], body: capabilities)
+                } else if http.request.httpMethod == "DELETE" {
+                    http.respond(status: 204)
+                } else {
+                    http.respond(status: 503)
+                }
+            },
+            stop: { _ in }
+        )
+    }
+
+    private func configureDeleteOptionsRemote(_ remote: NextcloudKit, account: Account) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockHTTPURLProtocol.self]
+        let session = NKSession(
+            nkCommonInstance: remote.nkCommonInstance,
+            urlBase: account.serverUrl,
+            user: account.username,
+            userId: account.id,
+            password: account.password,
+            account: account.ncKitAccount,
+            userAgent: "FileProvider-test",
+            groupIdentifier: "",
+            httpMaximumConnectionsPerHost: 1,
+            httpMaximumConnectionsPerHostInDownload: 1,
+            httpMaximumConnectionsPerHostInUpload: 1,
+            sessionDataOverride: Alamofire.Session(configuration: configuration)
+        )
+        remote.nkCommonInstance.nksessions = SynchronizedNKSessionArray([session])
+    }
+
+    @Test(arguments: [true, false])
+    func deleteItemWithoutRecursiveOptionsPreservesDirectory(hasKnownChild: Bool) async throws {
+        let host = "\(UUID().uuidString.lowercased()).example.invalid"
+        let account = Account(user: "login", id: "user-id", serverUrl: "https://" + host, password: "test")
+        let domain = NSFileProviderDomain(identifier: .init(UUID().uuidString), displayName: "Delete options test")
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manager = try FilesDatabaseManager(
+            account: account,
+            databaseDirectory: directory,
+            fileProviderDomainIdentifier: domain.identifier,
+            log: FileProviderLogMock()
+        )
+        let remote = NextcloudKit()
+        let provider = FileProviderExtension(domain: domain, ncKit: remote)
+        defer { provider.invalidate() }
+        provider.ncAccount = account
+        provider.dbManager = manager
+        provider.ignoredFiles = IgnoredFilesMatcher(ignoreList: [], log: FileProviderLogMock())
+
+        let rows = try makeDeleteOptionsRows(account: account, manager: manager, hasKnownChild: hasKnownChild)
+        let requests = OSAllocatedUnfairLock(initialState: [URLRequest]())
+        try installDeleteOptionsHandlers(host: host, account: account, requests: requests)
+        defer { MockHTTPURLProtocol.removeHandlers(forHost: host) }
+        configureDeleteOptionsRemote(remote, account: account)
+
+        let error: (any Error)? = await withCheckedContinuation { continuation in
+            _ = provider.deleteItem(
+                identifier: rows.identifier,
+                baseVersion: NSFileProviderItemVersion(),
+                options: [],
+                request: NSFileProviderRequest()
+            ) { error in
+                continuation.resume(returning: error)
+            }
+        }
+
+        #expect((error as? NSFileProviderError)?.code == .directoryNotEmpty)
+        #expect(requests.withLock { $0.filter { $0.httpMethod == "DELETE" || $0.httpMethod == "PROPFIND" }.isEmpty })
+        #expect(manager.itemMetadata(rows.identifier) == rows.folderBefore)
+        #expect(manager.itemMetadata(ocId: rows.child.ocId) == rows.childBefore)
     }
 }
