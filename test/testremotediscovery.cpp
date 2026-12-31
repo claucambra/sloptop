@@ -8,12 +8,14 @@
  * any purpose.
  */
 
-#include <QtTest>
 #include "syncenginetestutils.h"
+#include <QFile>
+#include <QScopeGuard>
+#include <QtTest>
 #include <clientsideencryption.h>
 #include <common/syncjournalfilerecord.h>
-#include <syncengine.h>
 #include <localdiscoverytracker.h>
+#include <syncengine.h>
 
 using namespace OCC;
 using namespace Qt::StringLiterals;
@@ -349,6 +351,128 @@ private Q_SLOTS:
             QCOMPARE(parentAfter._etag, parentBefore._etag);
             QCOMPARE(remote.find(parentPath)->etag, changedParentEtag);
         }
+    }
+
+    void testMissingCollectionPropertiesPreserveLocalFiles()
+    {
+        FakeFolder fakeFolder{FileInfo{}};
+        auto &remote = fakeFolder.remoteModifier();
+        const auto directory = u"A/B"_s;
+        const auto originalFile = u"A/B/document.txt"_s;
+        const auto newFile = u"A/B/new.txt"_s;
+        const auto emptyDirectory = u"A/B/empty"_s;
+        const QByteArray originalBytes(64, 'A');
+        remote.mkdir(u"A"_s);
+        remote.mkdir(directory);
+        remote.mkdir(u"A/sibling"_s);
+        remote.insert(u"A/sibling/untouched.txt"_s, 32, 'S');
+        remote.insert(originalFile, originalBytes.size(), 'A');
+        QVERIFY(fakeFolder.syncOnce());
+
+        auto &journal = fakeFolder.syncJournal();
+        SyncJournalFileRecord original;
+        QVERIFY(journal.getFileRecord(originalFile, &original));
+        QVERIFY(original.isValid());
+        QVERIFY(!original._etag.isEmpty());
+        SyncJournalFileRecord directoryBefore;
+        QVERIFY(journal.getFileRecord(directory, &directoryBefore));
+        QVERIFY(directoryBefore.isValid());
+        QCOMPARE(directoryBefore._etag, remote.find(directory)->etag);
+
+        const auto localPath = fakeFolder.localPath() + originalFile;
+        const auto readLocalBytes = [&localPath] {
+            QFile file(localPath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(readLocalBytes(), originalBytes);
+
+        remote.insert(newFile);
+        remote.mkdir(emptyDirectory);
+        const auto changedEtag = remote.find(directory)->etag;
+        QVERIFY(changedEtag != directoryBefore._etag);
+
+        bool listingFailed = true;
+        int failedListings = 0;
+        int recoveredListings = 0;
+        auto &engine = fakeFolder.syncEngine();
+        const auto clearOverride = qScopeGuard([&fakeFolder] {
+            fakeFolder.setServerOverride({});
+        });
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            auto path = getFilePathFromUrl(request.url());
+            if (path.endsWith(u'/')) {
+                path.chop(1);
+            }
+            if (request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray() != "PROPFIND" || request.rawHeader("Depth") != "1" || path != directory) {
+                return nullptr;
+            }
+            if (!listingFailed) {
+                ++recoveredListings;
+                return nullptr;
+            }
+
+            ++failedListings;
+            // The XML is valid multistatus, but the requested collection reports an error.
+            // No successful property set or complete child listing is available.
+            auto *reply = new FakePropfindReply(remote, operation, request, &engine);
+            reply->payload = QByteArrayLiteral(
+                                 "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                                 "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>")
+                + request.url().path(QUrl::FullyEncoded).toUtf8()
+                + QByteArrayLiteral(
+                                 "</d:href><d:status>HTTP/1.1 503 Service Unavailable</d:status>"
+                                 "</d:response></d:multistatus>");
+            return reply;
+        });
+
+        int scheduledRemovals = 0;
+        QObject observationContext;
+        connect(&engine, &SyncEngine::aboutToPropagate, &observationContext, [&](const SyncFileItemVector &items) {
+            for (const auto &item : items) {
+                if (item->destination() == originalFile && item->_direction == SyncFileItem::Down && item->_instruction == CSYNC_INSTRUCTION_REMOVE) {
+                    ++scheduledRemovals;
+                }
+            }
+        });
+
+        const auto firstSuccess = fakeFolder.syncOnce();
+        QVERIFY(failedListings > 0);
+        QCOMPARE(scheduledRemovals, 0);
+        QVERIFY(!firstSuccess);
+        QCOMPARE(readLocalBytes(), originalBytes);
+        QVERIFY(!fakeFolder.currentLocalState().find(newFile));
+
+        SyncJournalFileRecord retained;
+        QVERIFY(journal.getFileRecord(originalFile, &retained));
+        QVERIFY(retained.isValid());
+        QCOMPARE(retained._fileId, original._fileId);
+        QCOMPARE(retained._etag, original._etag);
+        QCOMPARE(retained._fileSize, original._fileSize);
+        SyncJournalFileRecord directoryAfterFailure;
+        QVERIFY(journal.getFileRecord(directory, &directoryAfterFailure));
+        QVERIFY(directoryAfterFailure.isValid());
+        QCOMPARE(directoryAfterFailure._etag, directoryBefore._etag);
+
+        // Recover the listing without changing the remote directory's ETag again.
+        listingFailed = false;
+        const auto retrySuccess = fakeFolder.syncOnce();
+        fakeFolder.setServerOverride({});
+        QVERIFY(retrySuccess);
+        QVERIFY(recoveredListings > 0);
+        QCOMPARE(scheduledRemovals, 0);
+        QCOMPARE(readLocalBytes(), originalBytes);
+        QVERIFY(fakeFolder.currentLocalState().find(newFile));
+        auto recoveredLocalState = fakeFolder.currentLocalState();
+        const auto localEmptyDirectory = recoveredLocalState.find(emptyDirectory);
+        QVERIFY(localEmptyDirectory);
+        QVERIFY(localEmptyDirectory->isDir);
+        QVERIFY(localEmptyDirectory->children.isEmpty());
+        QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
+        QCOMPARE(remote.find(directory)->etag, changedEtag);
+        SyncJournalFileRecord directoryAfterRecovery;
+        QVERIFY(journal.getFileRecord(directory, &directoryAfterRecovery));
+        QVERIFY(directoryAfterRecovery.isValid());
+        QCOMPARE(directoryAfterRecovery._etag, changedEtag);
     }
 
     void testMissingData()
