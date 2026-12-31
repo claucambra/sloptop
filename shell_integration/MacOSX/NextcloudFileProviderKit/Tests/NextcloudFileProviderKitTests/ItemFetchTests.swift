@@ -2068,6 +2068,44 @@ final class ItemFetchTests: NextcloudFileProviderKitTestCase {
         XCTAssertTrue(completed.isDownloaded)
     }
 
+    func testFetchReturnsRetryableErrorWhenDownloadAcquisitionWriteFails() async throws {
+        let (item, remoteInterface, remoteItem) = makeFetchItem()
+        let dbManager = Self.dbManager
+        let ocId = remoteItem.identifier
+        let before = try XCTUnwrap(dbManager.itemMetadata(ocId: ocId))
+        XCTAssertFalse(before.deleted)
+        XCTAssertFalse(before.downloaded)
+        XCTAssertEqual(before.status, Status.normal.rawValue)
+
+        try dbManager.setItemMetadataWriteFailureForTesting(true, ocId: ocId)
+        defer {
+            try? dbManager.setItemMetadataWriteFailureForTesting(false, ocId: ocId)
+            removeDownloadedContents(remoteInterface: remoteInterface)
+        }
+
+        let (url, fetchedItem, error) = await item.fetchContents(dbManager: dbManager)
+
+        XCTAssertNil(url)
+        XCTAssertNil(fetchedItem)
+        XCTAssertEqual((error as? NSFileProviderError)?.code, .cannotSynchronize)
+        XCTAssertEqual(remoteInterface.downloadOperationCount, 0)
+        XCTAssertNil(remoteInterface.downloadDestinationURL)
+        XCTAssertEqual(dbManager.itemMetadata(ocId: ocId), before)
+        XCTAssertTrue(dbManager.pendingMaterializations.awaitingConfirmation(among: [item.itemIdentifier]).isEmpty)
+
+        try dbManager.setItemMetadataWriteFailureForTesting(false, ocId: ocId)
+        let (retryURL, retryItem, retryError) = await item.fetchContents(dbManager: dbManager)
+
+        XCTAssertNil(retryError)
+        let completed = try XCTUnwrap(retryItem)
+        XCTAssertEqual(completed.itemIdentifier, item.itemIdentifier)
+        XCTAssertTrue(completed.isDownloaded)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(retryURL)), remoteItem.data)
+        XCTAssertEqual(remoteInterface.downloadOperationCount, 1)
+        XCTAssertEqual(dbManager.itemMetadata(ocId: ocId)?.status, Status.normal.rawValue)
+        XCTAssertEqual(dbManager.itemMetadata(ocId: ocId)?.downloaded, true)
+    }
+
     func testFetchReturnsRetryableErrorWhenDownloadCompletionWriteFails() async throws {
         let (item, remoteInterface, remoteItem) = makeFetchItem()
         let dbManager = Self.dbManager
