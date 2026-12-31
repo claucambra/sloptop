@@ -27,7 +27,7 @@ public extension Item {
         guard !progress.isCancelled, !Task.isCancelled else {
             return NKError(errorCode: NSURLErrorCancelled, errorDescription: CocoaError(.userCancelled).localizedDescription)
         }
-        let (_, _, error) = await remoteInterface.downloadAsync(
+        let (_, response, error) = await remoteInterface.downloadAsync(
             serverUrlFileName: remotePath,
             fileNameLocalPath: localPath,
             account: account.ncKitAccount,
@@ -43,6 +43,11 @@ public extension Item {
         )
         guard !progress.isCancelled, !Task.isCancelled else {
             return NKError(errorCode: NSURLErrorCancelled, errorDescription: CocoaError(.userCancelled).localizedDescription)
+        }
+        if error == .success, let httpResponse = response?.response {
+            guard httpResponse.statusCode == 200,
+                  httpResponse.value(forHTTPHeaderField: "Content-Range") == nil
+            else { return .invalidResponseError }
         }
         return error
     }
