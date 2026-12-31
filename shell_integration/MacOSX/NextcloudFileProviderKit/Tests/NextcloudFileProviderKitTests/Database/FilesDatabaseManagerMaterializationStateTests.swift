@@ -24,8 +24,8 @@ extension DatabaseTestSuites {
             try manager.insertForTesting(directory)
 
             manager.setMaterializationStates([
-                (ocId: "file", downloaded: true, visitedDirectory: nil),
-                (ocId: "directory", downloaded: nil, visitedDirectory: true)
+                .init(ocId: "file", downloaded: true, visitedDirectory: nil),
+                .init(ocId: "directory", downloaded: nil, visitedDirectory: true)
             ])
 
             let storedFile = try #require(manager.itemMetadata(ocId: "file"))
@@ -40,7 +40,9 @@ extension DatabaseTestSuites {
         }
 
         @Test func leavesAMissingRowAbsent() {
-            manager.setMaterializationStates([(ocId: "deleted-meanwhile", downloaded: false, visitedDirectory: false)])
+            manager.setMaterializationStates([
+                .init(ocId: "deleted-meanwhile", downloaded: false, visitedDirectory: false)
+            ])
 
             #expect(manager.itemMetadata(ocId: "deleted-meanwhile") == nil)
         }

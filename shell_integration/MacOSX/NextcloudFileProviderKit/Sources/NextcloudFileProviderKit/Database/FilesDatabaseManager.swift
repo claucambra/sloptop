@@ -886,14 +886,24 @@ public final class FilesDatabaseManager: Sendable {
         }
     }
 
+    struct MaterializationState: Sendable {
+        let ocId: String
+        let downloaded: Bool?
+        let visitedDirectory: Bool?
+    }
+
     /// Set the given `downloaded` and `visitedDirectory` values of several rows in one write transaction, leaving every other column and every missing row untouched; a failure discards the whole batch.
     ///
     /// - Parameter durability: ``WriteDurability/full`` unless the flags only mirror the system's materialized set, which the next reconciliation pass rebuilds.
     ///
-    func setMaterializationStates(_ states: [(ocId: String, downloaded: Bool?, visitedDirectory: Bool?)], durability: WriteDurability = .full) {
-        guard !states.isEmpty else { return }
+    @discardableResult
+    func setMaterializationStates(_ states: [MaterializationState], durability: WriteDurability = .full) -> Bool {
+        guard !states.isEmpty else { return true }
 
-        write("Failed to update the materialization state of item metadata records.", durability: durability) { db in
+        return write(
+            "Failed to update the materialization state of item metadata records.",
+            durability: durability
+        ) { database in
             for state in states {
                 var assignments = [ColumnAssignment]()
 
@@ -909,9 +919,10 @@ public final class FilesDatabaseManager: Sendable {
 
                 try ItemMetadataRecord
                     .filter(key: state.ocId)
-                    .updateAll(db, assignments)
+                    .updateAll(database, assignments)
             }
-        }
+            return true
+        } ?? false
     }
 
     /// Records that the provider returned `.excludedFromSync` for an item.
