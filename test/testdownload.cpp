@@ -9,6 +9,7 @@
  */
 
 #include <QtTest>
+#include <QScopeGuard>
 #include <algorithm>
 #include "syncenginetestutils.h"
 #include <syncengine.h>
@@ -648,6 +649,107 @@ private Q_SLOTS:
         QCOMPARE(resendActual, 4); // the 4th fails because it only resends 3 times
         QCOMPARE(getItem(completeSpy, "A/resendme")->_status, SyncFileItem::NormalError);
         QVERIFY(getItem(completeSpy, "A/resendme")->_errorString.contains(serverMessage));
+    }
+
+    void testChangedRemoteDownloadWithoutChecksum()
+    {
+        const char *const checksumEnvironment = "OWNCLOUD_CONTENT_CHECKSUM_TYPE";
+        const auto previousChecksumEnvironment = qgetenv(checksumEnvironment);
+        const auto restoreChecksumEnvironment = qScopeGuard([&] {
+            if (previousChecksumEnvironment.isNull()) {
+                qunsetenv(checksumEnvironment);
+            } else {
+                qputenv(checksumEnvironment, previousChecksumEnvironment);
+            }
+        });
+        QVERIFY(qunsetenv(checksumEnvironment));
+
+        const auto path = u"file-without-checksum"_s;
+        const QByteArray originalBytes(64, 'A');
+        const QByteArray changedBytes(64, 'B');
+        const auto originalMtime = QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch()).addDays(-2);
+        FakeFolder fakeFolder{FileInfo{}};
+        auto &engine = fakeFolder.syncEngine();
+        engine.account()->setCapabilities(QVariantMap{
+            {u"checksums"_s, QVariantMap{{u"preferredUploadType"_s, QStringLiteral("")}}}
+        });
+        QVERIFY(engine.account()->capabilities().preferredUploadChecksumType().isEmpty());
+
+        auto &remote = fakeFolder.remoteModifier();
+        remote.insert(path, originalBytes.size(), 'A');
+        remote.setModTime(path, originalMtime);
+        QVERIFY(fakeFolder.syncOnce());
+
+        const auto localPath = QDir(fakeFolder.localPath()).filePath(path);
+        const auto readBytes = [&localPath] {
+            QFile file(localPath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCOMPARE(readBytes(), originalBytes);
+
+        auto &journal = fakeFolder.syncJournal();
+        SyncJournalFileRecord original;
+        QVERIFY(journal.getFileRecord(path, &original));
+        QVERIFY(original.isValid());
+        QVERIFY(!original._etag.isEmpty());
+        QVERIFY(original._checksumHeader.isEmpty());
+        QCOMPARE(original._modtime, originalMtime.toSecsSinceEpoch());
+        QCOMPARE(original._fileSize, qint64(originalBytes.size()));
+
+        // Change the remote contents and ETag but keep the original timestamp.
+        remote.setContents(path, 'B');
+        remote.setModTime(path, originalMtime);
+        const auto changedEtag = remote.find(path)->etag;
+        QVERIFY(changedEtag != original._etag);
+        QVERIFY(remote.find(path)->checksums.isEmpty());
+
+        int scheduledDownloads = 0;
+        QObject observationContext;
+        connect(&engine, &SyncEngine::aboutToPropagate, &observationContext, [&](const SyncFileItemVector &items) {
+            for (const auto &item : items) {
+                if (item->destination() == path && item->_direction == SyncFileItem::Down && item->_instruction == CSYNC_INSTRUCTION_SYNC) {
+                    ++scheduledDownloads;
+                }
+            }
+        });
+        int downloads = 0;
+        int uploads = 0;
+        const auto clearOverride = qScopeGuard([&fakeFolder] { fakeFolder.setServerOverride({}); });
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (getFilePathFromUrl(request.url()) == path) {
+                if (operation == QNetworkAccessManager::GetOperation) {
+                    ++downloads;
+                } else if (operation == QNetworkAccessManager::PutOperation) {
+                    ++uploads;
+                }
+            }
+            // The standard FakeGetReply does not send a checksum header.
+            return nullptr;
+        });
+
+        QSignalSpy completed(&engine, &SyncEngine::itemCompleted);
+        QSignalSpy finished(&engine, &SyncEngine::finished);
+        QVERIFY(syncFinishesInTime(fakeFolder));
+        QCOMPARE(scheduledDownloads, 1);
+        QCOMPARE(downloads, 1);
+        QCOMPARE(uploads, 0);
+        QCOMPARE(finished.count(), 1);
+        QVERIFY(finished.first().first().toBool());
+        const auto item = getItem(completed, path);
+        QVERIFY(item);
+        QCOMPARE(item->_status, SyncFileItem::Success);
+        QCOMPARE(item->_etag, changedEtag);
+        QVERIFY(item->_checksumHeader.isEmpty());
+
+        SyncJournalFileRecord updated;
+        QVERIFY(journal.getFileRecord(path, &updated));
+        QVERIFY(updated.isValid());
+        QCOMPARE(updated._etag, changedEtag);
+        QCOMPARE(updated._modtime, original._modtime);
+        QCOMPARE(updated._fileSize, original._fileSize);
+        QVERIFY(updated._checksumHeader.isEmpty());
+        // Missing checksums cannot establish that local and remote contents match.
+        QCOMPARE(readBytes(), changedBytes);
     }
 
     void testConflictChecksumMatchWithVanishedLocalFile()
