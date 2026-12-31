@@ -145,6 +145,50 @@ final class ItemDeleteTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(Self.dbManager.itemMetadata(ocId: itemIdentifier)?.deleted, true)
     }
 
+    func testDeleteRetriesAfterMetadataWriteFailure() async throws {
+        let remoteInterface = MockRemoteInterface(
+            account: Self.account,
+            rootItem: rootItem,
+            rootTrashItem: rootTrashItem
+        )
+        let remoteItem = MockRemoteItem(
+            identifier: "file-with-failed-metadata-delete",
+            name: "file.txt",
+            remotePath: Self.account.davFilesUrl + "/file.txt",
+            account: Self.account.ncKitAccount,
+            username: Self.account.username,
+            userId: Self.account.id,
+            serverUrl: Self.account.serverUrl
+        )
+        remoteItem.parent = rootItem
+        rootItem.children = [remoteItem]
+        let metadata = remoteItem.toItemMetadata(account: Self.account)
+        Self.dbManager.addItemMetadata(metadata)
+        XCTAssertEqual(Self.dbManager.itemMetadata(ocId: metadata.ocId)?.deleted, false)
+        let item = Item(
+            metadata: metadata,
+            parentItemIdentifier: .rootContainer,
+            account: Self.account,
+            remoteInterface: remoteInterface,
+            dbManager: Self.dbManager
+        )
+
+        try Self.dbManager.setItemMetadataWriteFailureForTesting(true, ocId: metadata.ocId)
+        defer { try? Self.dbManager.setItemMetadataWriteFailureForTesting(false) }
+        let error = await item.delete(dbManager: Self.dbManager)
+        XCTAssertEqual((error as? NSFileProviderError)?.code, .cannotSynchronize)
+        XCTAssertTrue(rootItem.children.isEmpty)
+        XCTAssertEqual(Self.dbManager.itemMetadata(ocId: metadata.ocId)?.deleted, false)
+
+        try Self.dbManager.setItemMetadataWriteFailureForTesting(false)
+        remoteInterface.deleteError = NKError(statusCode: 404, fallbackDescription: "Not Found")
+        let retryError = await item.delete(dbManager: Self.dbManager)
+        XCTAssertNil(retryError)
+        XCTAssertTrue(rootItem.children.isEmpty)
+        XCTAssertEqual(remoteInterface.lastDeleteRemotePath, metadata.remotePath())
+        XCTAssertEqual(Self.dbManager.itemMetadata(ocId: metadata.ocId)?.deleted, true)
+    }
+
     func testDeleteTreatsMissingFileAsSuccess() async {
         let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem, rootTrashItem: rootTrashItem)
         remoteInterface.deleteError = NKError(statusCode: 404, fallbackDescription: "Not Found")
