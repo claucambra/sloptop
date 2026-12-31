@@ -41,6 +41,7 @@ jobs:
           cmake .. -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Debug -DQT_MAJOR_VERSION=6 -DQUICK_COMPILER=ON -DBUILD_UPDATER=ON -DAPPLICATION_UPDATE_URL=https://updates.sloptop.invalid/ -DBUILD_TESTING=1 -DCMAKE_CXX_FLAGS=-Werror
           ninja all nextcloudsync_vfs_openvfs
       - name: Run tests
+        id: gcc_tests
         run: |
           cd build
           useradd -m -s /bin/bash test
@@ -60,4 +61,51 @@ jobs:
                   raise SystemExit(f"Missing isolated launcher for {test['name']}")
           print("Isolated CTest inventory:", ", ".join(sorted(names)))
           PY
-          su -c 'ctest --output-on-failure --no-tests=error --parallel 4' test
+          status=0
+          su -c 'ctest --output-on-failure --no-tests=error --parallel 4 --output-junit ctest-results.xml' test || status=$?
+          if [ "$status" -ne 0 ]; then
+            # Only report bounded, inventory-matched test names, never JUnit output or messages.
+            report="$RUNNER_TEMP/linux-gcc-ctest-failure-names.txt"
+            if ! su -c 'python3 -' test > "$report" 2>/dev/null <<'PY'
+          import json
+          import re
+          import xml.etree.ElementTree as ET
+
+          try:
+              with open("ctest-inventory.json") as inventory:
+                  names = {test["name"] for test in json.load(inventory)["tests"]}
+              with open("ctest-results.xml", "rb") as result:
+                  data = result.read(32 * 1024 * 1024 + 1)
+              if len(data) > 32 * 1024 * 1024:
+                  raise ValueError("report too large")
+              if b"<!DOCTYPE" in data or b"<!ENTITY" in data or b"\0" in data:
+                  raise ValueError("unexpected XML declarations")
+              root = ET.fromstring(data)
+              if root.tag not in ("testsuite", "testsuites"):
+                  raise ValueError("unexpected report")
+              failures = [case.get("name", "") for case in root.iter("testcase")
+                          if case.find("failure") is not None or case.find("error") is not None]
+              safe = sorted({name for name in failures if name in names
+                             and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,95}", name)})
+              print("CTest failed/error cases:", len(failures))
+              print("Failed test names:")
+              for name in safe[:64]:
+                  print(name)
+              print("Unlisted/invalid/duplicate/truncated cases:", len(failures) - min(len(safe), 64))
+          except (OSError, ValueError, KeyError, TypeError, ET.ParseError):
+              print("CTest failure-name report unavailable (missing or invalid JUnit/inventory).")
+          PY
+            then
+              printf '%s\n' 'CTest failure-name report unavailable (extractor failed).' > "$report" || true
+            fi
+            cat "$report" || true
+          fi
+          su -c 'rm -f ctest-results.xml' test || true
+          exit "$status"
+      - name: Upload failed CTest names
+        if: ${{ !cancelled() && steps.gcc_tests.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-gcc-ctest-failure-names-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/linux-gcc-ctest-failure-names.txt
+          if-no-files-found: ignore
