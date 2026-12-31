@@ -346,6 +346,59 @@ final class MaterialisedEnumerationObserverTests: NextcloudFileProviderKitTestCa
         await fulfillment(of: [expect], timeout: 1)
     }
 
+    func testMaterialisedObserverReportsOnlyCommittedTransitions() throws {
+        let dbManager = try makeDatabaseManager()
+        let evictedFile = downloadedFile(ocId: "evicted")
+        var newlyMaterializedFile = downloadedFile(ocId: "newly-materialized")
+        newlyMaterializedFile.downloaded = false
+        try dbManager.insertForTesting(evictedFile)
+        try dbManager.insertForTesting(newlyMaterializedFile)
+
+        let evictedBefore = try XCTUnwrap(dbManager.itemMetadata(ocId: evictedFile.ocId))
+        let materializedBefore = try XCTUnwrap(dbManager.itemMetadata(ocId: newlyMaterializedFile.ocId))
+        XCTAssertTrue(evictedBefore.downloaded)
+        XCTAssertFalse(materializedBefore.downloaded)
+
+        try dbManager.setItemMetadataWriteFailureForTesting(true, ocId: evictedFile.ocId)
+        defer { try? dbManager.setItemMetadataWriteFailureForTesting(false, ocId: evictedFile.ocId) }
+
+        var failedCompletionCount = 0
+        let failedObserver = MaterializedEnumerationObserver(
+            account: Self.account,
+            dbManager: dbManager,
+            log: FileProviderLogMock()
+        ) { materialized, evicted in
+            failedCompletionCount += 1
+            XCTAssertTrue(materialized.isEmpty)
+            XCTAssertTrue(evicted.isEmpty)
+        }
+        failedObserver.didEnumerate([materializedItem(newlyMaterializedFile)])
+        failedObserver.finishEnumerating(upTo: nil)
+
+        XCTAssertEqual(failedCompletionCount, 1)
+        XCTAssertEqual(dbManager.itemMetadata(ocId: evictedFile.ocId), evictedBefore)
+        XCTAssertEqual(dbManager.itemMetadata(ocId: newlyMaterializedFile.ocId), materializedBefore)
+
+        try dbManager.setItemMetadataWriteFailureForTesting(false, ocId: evictedFile.ocId)
+
+        var retryCompletionCount = 0
+        let retryObserver = MaterializedEnumerationObserver(
+            account: Self.account,
+            dbManager: dbManager,
+            log: FileProviderLogMock()
+        ) { materialized, evicted in
+            retryCompletionCount += 1
+            XCTAssertEqual(materialized, [NSFileProviderItemIdentifier(newlyMaterializedFile.ocId)])
+            XCTAssertEqual(evicted, [NSFileProviderItemIdentifier(evictedFile.ocId)])
+        }
+        retryObserver.didEnumerate([materializedItem(newlyMaterializedFile)])
+        retryObserver.finishEnumerating(upTo: nil)
+
+        XCTAssertEqual(retryCompletionCount, 1)
+        XCTAssertEqual(dbManager.itemMetadata(ocId: evictedFile.ocId)?.downloaded, false)
+        XCTAssertEqual(dbManager.itemMetadata(ocId: newlyMaterializedFile.ocId)?.downloaded, true)
+    }
+
     func testMaterialisedObserverWithMixedState() async throws {
         // Setup a DB with a mix of materialized and non-materialised items.
         var itemA = SendableItemMetadata(ocId: "itemA", fileName: "itemA", account: Self.account)
