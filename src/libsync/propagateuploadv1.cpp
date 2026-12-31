@@ -31,6 +31,7 @@ void PropagateUploadFileV1::doStartUpload()
 {
     _chunkCount = int(std::ceil(_fileToUpload._size / double(chunkSize())));
     _startChunk = 0;
+    _resuming = false;
     Q_ASSERT(_item->_modtime > 0);
     if (_item->_modtime <= 0) {
         qCWarning(lcPropagateUpload()) << "invalid modified time" << _item->_file << _item->_modtime;
@@ -45,6 +46,7 @@ void PropagateUploadFileV1::doStartUpload()
     }
     if (progressInfo._valid && progressInfo.isChunked() && progressInfo._modtime == _item->_modtime && progressInfo._size == _item->_size
         && (progressInfo._contentChecksum == _item->_checksumHeader || progressInfo._contentChecksum.isEmpty() || _item->_checksumHeader.isEmpty())) {
+        _resuming = true;
         _startChunk = progressInfo._chunkUploadV1;
         _transferId = progressInfo._transferid;
         qCInfo(lcPropagateUploadV1) << _item->_file << ": Resuming from chunk " << _startChunk;
@@ -250,6 +252,12 @@ void PropagateUploadFileV1::slotPutFinished()
     // yet, the upload can be stopped and an error can be displayed, because
     // the server hasn't registered the new file yet.
     QByteArray etag = getEtagFromReply(job->reply());
+    // A fresh legacy upload cannot have assembled the file before the last chunk was sent.
+    // A resumed upload may already have later chunks on the server.
+    if (_chunkCount > 1 && !_resuming && !_item->isEncrypted() && job->_chunk < _chunkCount - 1 && !etag.isEmpty()) {
+        abortWithError(SyncFileItem::NormalError, tr("The server acknowledged the upload before all chunks were sent."));
+        return;
+    }
     _finished = etag.length() > 0;
 
     // Check if the file still exists
