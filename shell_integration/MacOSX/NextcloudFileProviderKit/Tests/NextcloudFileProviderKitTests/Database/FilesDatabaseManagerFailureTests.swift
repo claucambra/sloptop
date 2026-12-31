@@ -34,6 +34,21 @@ extension DatabaseTestSuites {
             #expect(manager.hasRemoteFileChunks(uploadId: "other"), "A failed lookup must not discard local chunks.")
         }
 
+        @Test func fileIdPushIsNotFilteredOutWhenTheLookupFails() throws {
+            var metadata = DatabaseTestSuites.makeFile(ocId: "known", fileName: "known.txt")
+            metadata.fileId = "1234"
+            try manager.insertForTesting(metadata)
+            #expect(manager.containsAnyItemMetadata(fileIds: ["1234"]))
+            #expect(manager.containsAnyItemMetadata(fileIds: ["5678"]) == false)
+            #expect(manager.containsAnyItemMetadata(fileIds: []) == false)
+
+            try manager.breakTableForTesting(ItemMetadataRecord.databaseTableName)
+
+            #expect(manager.containsAnyItemMetadata(fileIds: ["1234"]))
+            #expect(manager.containsAnyItemMetadata(fileIds: ["5678"]))
+            #expect(manager.containsAnyItemMetadata(fileIds: []) == false)
+        }
+
         @Test func changeDeliveryReadsReportFailureAsNil() throws {
             let rows = [DatabaseTestSuites.makeFile(ocId: "a", fileName: "a.txt"), DatabaseTestSuites.makeFile(ocId: "b", fileName: "b.txt")]
             #expect(manager.createChangeDeliverySession(sessionId: "s", containerKey: "c", anchorKey: "a0", finalAnchorRawValue: Data(), updated: rows, deleted: [], incomplete: false, hardRemoveDeleted: false))

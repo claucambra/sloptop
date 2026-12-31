@@ -333,7 +333,8 @@ public final class FilesDatabaseManager: Sendable {
         itemMetadata(ocId: identifier.rawValue)
     }
 
-    /// Return whether metadata exists for any numeric WebDAV file ID received from notify-push.
+    /// Return whether a numeric WebDAV file ID received from notify-push may match local metadata.
+    /// A failed lookup cannot rule out a match, so let the notification trigger discovery.
     public func containsAnyItemMetadata(fileIds: Set<String>) -> Bool {
         guard !fileIds.isEmpty else {
             return false
@@ -347,7 +348,7 @@ public final class FilesDatabaseManager: Sendable {
             }
 
             return false
-        } ?? false
+        } ?? true
     }
 
     ///
