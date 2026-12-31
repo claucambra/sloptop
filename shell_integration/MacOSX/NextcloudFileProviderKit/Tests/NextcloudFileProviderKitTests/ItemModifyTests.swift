@@ -1084,6 +1084,51 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         // We do not yet support modification of folder contents
     }
 
+    func testMoveReportsFailureWhenMetadataRenameCannotBePersisted() async throws {
+        for directory in [false, true] {
+            let source = try XCTUnwrap(directory ? remoteFolder : remoteItem)
+            let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem)
+            let dbManager = Self.dbManager
+            let metadata = source.toItemMetadata(account: Self.account)
+            let originalPath = metadata.remotePath()
+            let originalData = source.data
+            dbManager.addItemMetadata(metadata)
+            let item = Item(
+                metadata: metadata,
+                parentItemIdentifier: .rootContainer,
+                account: Self.account,
+                remoteInterface: remoteInterface,
+                dbManager: dbManager
+            )
+            let newName = directory ? "renamed-folder" : "renamed-item.txt"
+            let newPath = Self.account.davFilesUrl + "/" + newName
+
+            try dbManager.setItemMetadataWriteFailureForTesting(true, ocId: metadata.ocId)
+            defer { try? dbManager.setItemMetadataWriteFailureForTesting(false, ocId: metadata.ocId) }
+
+            let (movedItem, error) = await item.move(
+                newFileName: newName,
+                newParentItemIdentifier: .rootContainer,
+                newParentItemRemotePath: Self.account.davFilesUrl,
+                progress: Progress(),
+                dbManager: dbManager
+            )
+
+            XCTAssertNil(movedItem)
+            XCTAssertEqual((error as? NSFileProviderError)?.code, .cannotSynchronize)
+            XCTAssertEqual(remoteInterface.lastMoveRemotePathSource, originalPath)
+            XCTAssertEqual(source.remotePath, newPath)
+            XCTAssertEqual(source.name, newName)
+            XCTAssertEqual(source.identifier, metadata.ocId)
+            XCTAssertEqual(source.data, originalData)
+            XCTAssertEqual(remoteInterface.uploadOperationCount, 0)
+            XCTAssertEqual(remoteInterface.downloadOperationCount, 0)
+            let stored = try XCTUnwrap(dbManager.itemMetadata(ocId: metadata.ocId))
+            XCTAssertEqual(stored.remotePath(), originalPath)
+            XCTAssertFalse(stored.deleted)
+        }
+    }
+
     func testMoveCollisionOmitsCachedLiveDestinationItem() async throws {
         try await assertMove(
             sourceIsDirectory: true,

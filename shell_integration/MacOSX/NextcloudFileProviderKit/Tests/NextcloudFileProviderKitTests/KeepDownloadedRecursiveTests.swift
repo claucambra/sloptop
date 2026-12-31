@@ -228,7 +228,7 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
             remoteInterface: MockRemoteInterface(account: Self.account),
             dbManager: Self.dbManager
         )
-        let outcome = deepFileItem.fragmentPathToRootInDatabase()
+        let outcome = try deepFileItem.fragmentPathToRootInDatabase()
 
         // The walk must touch both intermediate dir and root, immediate parent first.
         XCTAssertEqual(outcome.unpinnedAncestors.map(\.ocId), ["subfolder-1", "folder-1"])
@@ -254,16 +254,9 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
             )
         }
 
-        // The deep file itself was not touched by fragmentation (the caller —
-        // `Item.set(keepDownloaded:domain:)` — flips it before invoking the
-        // fragmentation walk). At this point it is still flagged as pinned in
-        // the DB, which we assert to pin down the contract: fragmentation
-        // operates only on ancestors.
+        // The target is cleared in the same transaction as the ancestors.
         let deepStored = try XCTUnwrap(Self.dbManager.itemMetadata(ocId: "deep-file"))
-        XCTAssertTrue(
-            deepStored.keepDownloaded,
-            "fragmentPathToRootInDatabase must not touch the target item."
-        )
+        XCTAssertFalse(deepStored.keepDownloaded)
     }
 
     ///
@@ -309,7 +302,7 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
             remoteInterface: MockRemoteInterface(account: Self.account),
             dbManager: Self.dbManager
         )
-        let outcome = deepFileItem.fragmentPathToRootInDatabase()
+        let outcome = try deepFileItem.fragmentPathToRootInDatabase()
 
         // The late cousin must be reported as newly pinned and persisted with
         // the flag set, so once the path ancestors flip to `.inherited` the
@@ -323,6 +316,60 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
             "Cousins already flagged at fragmentation time must not be reported as newly pinned."
         )
         XCTAssertTrue(try XCTUnwrap(Self.dbManager.itemMetadata(ocId: "direct-child-file")).keepDownloaded)
+    }
+
+    func testFragmentationWriteFailurePreservesPinsForRetry() throws {
+        let dbManager = Self.dbManager
+        for failingOcId in ["late-root-cousin", "folder-1", "deep-file"] {
+            try dbManager.removeAllRowsForTesting()
+            let folderMetadata = try seedTree()
+
+            _ = try dbManager.set(keepDownloaded: true, for: folderMetadata)
+            for child in dbManager.childItems(directoryMetadata: folderMetadata) {
+                _ = try dbManager.set(keepDownloaded: true, for: child)
+            }
+
+            // Two later-discovered cousins, one at each level of the pinned path.
+            for (ocId, parentUrl) in [
+                ("late-cousin", "https://cloud.example.com/files/documents/nested"),
+                ("late-root-cousin", "https://cloud.example.com/files/documents")
+            ] {
+                var cousin = SendableItemMetadata.rawRow(ocId: ocId)
+                cousin.account = "TestAccount"
+                cousin.serverUrl = parentUrl
+                cousin.fileName = ocId + ".txt"
+                try dbManager.insertForTesting(cousin)
+            }
+
+            let target = try XCTUnwrap(dbManager.itemMetadata(ocId: "deep-file"))
+            let item = Item(
+                metadata: target,
+                parentItemIdentifier: NSFileProviderItemIdentifier("subfolder-1"),
+                account: Self.account,
+                remoteInterface: MockRemoteInterface(account: Self.account),
+                dbManager: dbManager
+            )
+            let ocIds = ["deep-file", "subfolder-1", "folder-1", "direct-child-file", "late-cousin", "late-root-cousin"]
+            let before = try ocIds.map { try XCTUnwrap(dbManager.itemMetadata(ocId: $0)) }
+            XCTAssertEqual(before.map(\.keepDownloaded), [true, true, true, true, false, false])
+
+            try dbManager.setItemMetadataWriteFailureForTesting(true, ocId: failingOcId)
+            defer {
+                try? dbManager.setItemMetadataWriteFailureForTesting(false, ocId: failingOcId)
+            }
+            XCTAssertThrowsError(try item.fragmentPathToRootInDatabase(), "Failure writing \(failingOcId)") { error in
+                XCTAssertEqual((error as? NSFileProviderError)?.code, .cannotSynchronize)
+            }
+            let afterFailure = try ocIds.map { try XCTUnwrap(dbManager.itemMetadata(ocId: $0)) }
+            XCTAssertEqual(afterFailure, before)
+
+            try dbManager.setItemMetadataWriteFailureForTesting(false, ocId: failingOcId)
+            let outcome = try item.fragmentPathToRootInDatabase()
+            XCTAssertEqual(outcome.unpinnedAncestors.map(\.ocId), ["subfolder-1", "folder-1"])
+            XCTAssertEqual(outcome.newlyPinnedCousins.map(\.ocId), ["late-cousin", "late-root-cousin"])
+            let afterRetry = try ocIds.map { try XCTUnwrap(dbManager.itemMetadata(ocId: $0)) }
+            XCTAssertEqual(afterRetry.map(\.keepDownloaded), [false, false, false, true, true, true])
+        }
     }
 
     ///
@@ -348,9 +395,7 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
             remoteInterface: MockRemoteInterface(account: Self.account),
             dbManager: Self.dbManager
         )
-        _ = deepFileItem.fragmentPathToRootInDatabase()
-        // Plus the deep file itself, as Item.set(keepDownloaded:domain:) would.
-        _ = try Self.dbManager.set(keepDownloaded: false, for: deepFileMetadata)
+        _ = try deepFileItem.fragmentPathToRootInDatabase()
 
         // Sanity: pin root and intermediate dir are now unpinned.
         XCTAssertFalse(try XCTUnwrap(Self.dbManager.itemMetadata(ocId: "folder-1")).keepDownloaded)
@@ -395,7 +440,7 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
             remoteInterface: MockRemoteInterface(account: Self.account),
             dbManager: Self.dbManager
         )
-        let outcome = folderItem.fragmentPathToRootInDatabase()
+        let outcome = try folderItem.fragmentPathToRootInDatabase()
 
         XCTAssertTrue(
             outcome.unpinnedAncestors.isEmpty,
@@ -406,11 +451,10 @@ final class KeepDownloadedRecursiveTests: NextcloudFileProviderKitTestCase {
             "Fragmenting from the pin root must not touch any cousins."
         )
 
-        // Sanity: the root and every descendant are still pinned. The fragmentation
-        // walk does not touch the target item, and the recursive disable that
-        // `Item.set(keepDownloaded:domain:)` performs after fragmentation is what
-        // would clear them — and we have not invoked it here.
-        for ocId in ["folder-1", "direct-child-file", "subfolder-1", "deep-file"] {
+        // Only the target pin is cleared. Descendants remain pinned until the
+        // recursive disable that Item.set(keepDownloaded:domain:) performs.
+        XCTAssertFalse(try XCTUnwrap(Self.dbManager.itemMetadata(ocId: "folder-1")).keepDownloaded)
+        for ocId in ["direct-child-file", "subfolder-1", "deep-file"] {
             let stored = try XCTUnwrap(Self.dbManager.itemMetadata(ocId: ocId))
             XCTAssertTrue(stored.keepDownloaded)
         }

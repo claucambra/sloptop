@@ -275,6 +275,15 @@ void ConnectionValidator::checkServerCapabilities()
 
 void ConnectionValidator::slotCapabilitiesRecieved(const QJsonDocument &json)
 {
+    // JsonApiJob emits a null document when the request fails. Do not replace
+    // known capabilities or enable sync until an authenticated request succeeds.
+    // Public share links may not have access to the capabilities endpoint.
+    if (!_account->isPublicShareLink() && json.isNull()) {
+        _errors << tr("Could not retrieve server capabilities");
+        reportResult(Timeout);
+        return;
+    }
+
     auto caps = json.object().value("ocs").toObject().value("data").toObject().value("capabilities").toObject();
     qCInfo(lcConnectionValidator) << "Server capabilities" << caps;
     _account->setCapabilities(caps.toVariantMap());

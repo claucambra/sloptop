@@ -1133,6 +1133,24 @@ public final class FilesDatabaseManager: Sendable {
         logger.debug("Renamed item \(oldFileName) to \(newFileName), moved from serverUrl: \(oldServerUrl) to serverUrl: \(newServerUrl)")
     }
 
+    /// Persist the metadata of an ordinary server-confirmed move before acknowledging it.
+    func renameMetadataAfterMove(
+        ocId: String, newServerUrl: String, newFileName: String, directory: Bool
+    ) throws -> SendableItemMetadata? {
+        try write(durability: .full) { database in
+            if directory {
+                guard try renameDirectoryAndPropagateToChildren(
+                    ocId: ocId, newServerUrl: newServerUrl, newFileName: newFileName, in: database
+                ) != nil else {
+                    throw NSFileProviderError(.cannotSynchronize)
+                }
+            } else {
+                try renameItemMetadata(ocId: ocId, newServerUrl: newServerUrl, newFileName: newFileName, in: database)
+            }
+            return try itemMetadata(ocId: ocId, in: database)?.metadata
+        }
+    }
+
     func reconcileCompletedMove(
         ocId: String,
         sourcePath: String,

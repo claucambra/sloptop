@@ -133,21 +133,20 @@ public extension Item {
                 ))
             }
 
-            if contentType.conforms(to: .directory) {
-                _ = dbManager.renameDirectoryAndPropagateToChildren(
+            let persistedMetadata: SendableItemMetadata?
+            do {
+                persistedMetadata = try dbManager.renameMetadataAfterMove(
                     ocId: ocId,
                     newServerUrl: newParentItemRemotePath,
-                    newFileName: newFileName
+                    newFileName: newFileName,
+                    directory: contentType.conforms(to: .directory)
                 )
-            } else {
-                dbManager.renameItemMetadata(
-                    ocId: ocId,
-                    newServerUrl: newParentItemRemotePath,
-                    newFileName: newFileName
-                )
+            } catch {
+                logger.error("Could not persist the moved item's metadata.", [.item: itemIdentifier, .error: error])
+                return (nil, NSFileProviderError(.cannotSynchronize))
             }
 
-            guard let storedMetadata = dbManager.itemMetadata(ocId: ocId) else {
+            guard let storedMetadata = persistedMetadata else {
                 logger.error("Could not acquire the moved item's metadata.", [.item: itemIdentifier])
                 return (
                     nil,
