@@ -9,6 +9,7 @@
  */
 
 #include <QtTest>
+#include <QFileInfo>
 
 #include <sqlite3.h>
 #include <utility>
@@ -984,6 +985,98 @@ private Q_SLOTS:
         QVERIFY(record.isValid());
         QCOMPARE(record._etag, updatedEtag);
         QCOMPARE(genericErrors, 1);
+    }
+
+    void testLocalMkdirFailsWhenJournalCommitRollsBack()
+    {
+        FakeFolder folder{FileInfo{}};
+        const auto path = u"new-folder"_s;
+        auto &journal = folder.syncJournal();
+        SyncJournalFileRecord record;
+        QVERIFY(journal.getFileRecord(path, &record));
+        QVERIFY(!record.isValid());
+        QVERIFY(!QFileInfo::exists(folder.localPath() + path));
+        folder.remoteModifier().mkdir(path);
+        const auto remoteBefore = folder.currentRemoteState();
+
+        struct JournalProbe
+        {
+            int functionResult = SQLITE_ERROR;
+            int triggerResult = SQLITE_ERROR;
+            int metadataWrites = 0;
+            int rejectedCommits = 0;
+            bool rejectNextCommit = false;
+            bool transactionActive = false;
+        } probe;
+
+        auto &engine = folder.syncEngine();
+        const auto hookConnection = connect(&engine, &SyncEngine::started, this, [&] {
+            auto *const connection = journal._db.sqliteDb();
+            if (!connection) {
+                return;
+            }
+            probe.transactionActive = !sqlite3_get_autocommit(connection);
+            if (!probe.transactionActive) {
+                return;
+            }
+            // Mark only the new directory's placeholder metadata INSERT, not unrelated journal commits.
+            probe.functionResult = sqlite3_create_function_v2(connection, "test_local_mkdir_insert", 0, SQLITE_UTF8, &probe,
+                [](sqlite3_context *context, int, sqlite3_value **) {
+                    auto &state = *static_cast<JournalProbe *>(sqlite3_user_data(context));
+                    ++state.metadataWrites;
+                    if (state.rejectedCommits == 0) {
+                        state.rejectNextCommit = true;
+                    }
+                    sqlite3_result_null(context);
+                }, nullptr, nullptr, nullptr);
+            if (probe.functionResult != SQLITE_OK) {
+                return;
+            }
+            probe.triggerResult = sqlite3_exec(connection,
+                "CREATE TEMP TRIGGER test_local_mkdir_metadata AFTER INSERT ON metadata "
+                "WHEN CAST(NEW.path AS TEXT) = 'new-folder' AND CAST(NEW.md5 AS TEXT) = '_invalid_' "
+                "BEGIN SELECT test_local_mkdir_insert(); END", nullptr, nullptr, nullptr);
+            if (probe.triggerResult != SQLITE_OK) {
+                return;
+            }
+            sqlite3_commit_hook(connection,
+                [](void *context) {
+                    auto &state = *static_cast<JournalProbe *>(context);
+                    if (!std::exchange(state.rejectNextCommit, false)) {
+                        return 0;
+                    }
+                    ++state.rejectedCommits;
+                    return 1;
+                },
+                &probe);
+        });
+
+        ItemCompletedSpy completed(folder);
+        const auto success = folder.syncOnce();
+        disconnect(hookConnection);
+        if (auto *const connection = journal._db.sqliteDb()) {
+            sqlite3_commit_hook(connection, nullptr, nullptr);
+            const auto dropResult = sqlite3_exec(connection,
+                "DROP TRIGGER IF EXISTS temp.test_local_mkdir_metadata", nullptr, nullptr, nullptr);
+            const auto removeFunctionResult = sqlite3_create_function_v2(connection, "test_local_mkdir_insert", 0, SQLITE_UTF8,
+                nullptr, nullptr, nullptr, nullptr, nullptr);
+            QCOMPARE(dropResult, SQLITE_OK);
+            QCOMPARE(removeFunctionResult, SQLITE_OK);
+        }
+
+        QVERIFY(probe.transactionActive);
+        QCOMPARE(probe.functionResult, SQLITE_OK);
+        QCOMPARE(probe.triggerResult, SQLITE_OK);
+        QCOMPARE(probe.metadataWrites, 1);
+        QCOMPARE(probe.rejectedCommits, 1);
+        QVERIFY(!success);
+        const auto item = completed.findItem(path);
+        QCOMPARE(item->_status, SyncFileItem::FatalError);
+        QVERIFY(!item->_errorString.isEmpty());
+        QVERIFY(QFileInfo(folder.localPath() + path).isDir());
+        QCOMPARE(folder.currentRemoteState(), remoteBefore);
+        QVERIFY(journal.getFileRecord(path, &record));
+        QVERIFY(!record.isValid());
     }
 
     void testRemoteRemoveFailsWhenJournalCommitRollsBack()

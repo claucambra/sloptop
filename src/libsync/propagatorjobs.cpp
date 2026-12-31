@@ -394,7 +394,10 @@ void PropagateLocalMkdir::startLocalMkdir()
         done(SyncFileItem::SoftError, tr("The file %1 is currently in use").arg(newItem._file), ErrorCategory::GenericError);
         return;
     }
-    propagator()->_journal->commit("localMkdir");
+    if (!propagator()->_journal->commit("localMkdir")) {
+        done(SyncFileItem::FatalError, tr("Could not save changes to the sync journal."), ErrorCategory::GenericError);
+        return;
+    }
 
     auto resultStatus = _item->_instruction == CSYNC_INSTRUCTION_CONFLICT
         ? SyncFileItem::Conflict
