@@ -1137,17 +1137,17 @@ public final class FilesDatabaseManager: Sendable {
     func renameMetadataAfterMove(
         ocId: String, newServerUrl: String, newFileName: String, directory: Bool
     ) throws -> SendableItemMetadata? {
-        try write(durability: .full) { db in
+        try write(durability: .full) { database in
             if directory {
                 guard try renameDirectoryAndPropagateToChildren(
-                    ocId: ocId, newServerUrl: newServerUrl, newFileName: newFileName, in: db
+                    ocId: ocId, newServerUrl: newServerUrl, newFileName: newFileName, in: database
                 ) != nil else {
                     throw NSFileProviderError(.cannotSynchronize)
                 }
             } else {
-                try renameItemMetadata(ocId: ocId, newServerUrl: newServerUrl, newFileName: newFileName, in: db)
+                try renameItemMetadata(ocId: ocId, newServerUrl: newServerUrl, newFileName: newFileName, in: database)
             }
-            return try itemMetadata(ocId: ocId, in: db)?.metadata
+            return try itemMetadata(ocId: ocId, in: database)?.metadata
         }
     }
 
