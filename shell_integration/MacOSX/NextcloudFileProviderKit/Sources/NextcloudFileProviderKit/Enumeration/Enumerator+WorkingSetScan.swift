@@ -420,9 +420,8 @@ extension Enumerator {
                 }
 
                 // A newer listing may have revived a directory at another location since it was reported missing.
-                if deletedMetadata.directory, let current, current.directory, !current.deleted,
-                   !current.hasSameLocation(as: deletedMetadata)
-                {
+                let hasChangedLocation = current?.hasSameLocation(as: deletedMetadata) == false
+                if deletedMetadata.directory, let current, current.directory, !current.deleted, hasChangedLocation {
                     logger.debug("Ignoring stale deletion of moved directory.", [.item: deletedMetadata.ocId])
                     return nil
                 }

@@ -648,8 +648,8 @@ struct EnumeratorPersistenceTests {
 
     @Test func aDirectoryRevivedAtAnotherParentIsNotDeletedByAnEarlierScanListing() async throws {
         let fixture = try await makeRevivedDirectoryFixture()
-        let account = self.account
-        let manager = self.manager
+        let account = account
+        let manager = manager
         remote.enumerateCallHandler = { path, _, _, _, _, _, _, _ in
             #expect(path != fixture.destinationPath && path != fixture.movedPath)
             if path == fixture.barrierPath {
