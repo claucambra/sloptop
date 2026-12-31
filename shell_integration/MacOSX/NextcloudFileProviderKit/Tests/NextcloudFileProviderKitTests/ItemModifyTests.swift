@@ -468,6 +468,83 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         )
     }
 
+    private func assertMoveDeferred(item: Item, target: Item, remoteInterface: MockRemoteInterface) async throws {
+        let dbManager = Self.dbManager
+        let metadata = item.metadata
+        let originalPath = metadata.remotePath()
+        let originalData = try XCTUnwrap(remoteItem.data)
+        let (failedItem, firstError) = await item.modify(
+            itemTarget: target,
+            changedFields: [.parentItemIdentifier],
+            contents: nil,
+            dbManager: dbManager
+        )
+        XCTAssertNil(failedItem)
+        XCTAssertEqual((firstError as? NSFileProviderError)?.code, .cannotSynchronize)
+        XCTAssertNil(remoteInterface.lastMoveRemotePathSource)
+        XCTAssertNil(remoteInterface.lastDeleteRemotePath)
+        XCTAssertEqual(remoteInterface.uploadOperationCount, 0)
+        XCTAssertEqual(remoteInterface.downloadOperationCount, 0)
+        XCTAssertEqual(remoteItem.remotePath, originalPath)
+        XCTAssertEqual(remoteItem.data, originalData)
+        XCTAssertTrue(remoteFolder.children.isEmpty)
+        let unchanged = try XCTUnwrap(dbManager.itemMetadata(ocId: metadata.ocId))
+        XCTAssertEqual(unchanged.remotePath(), originalPath)
+        XCTAssertFalse(unchanged.deleted)
+    }
+
+    func testMoveRetriesWhenDestinationParentMetadataIsMissing() async throws {
+        let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem)
+        let dbManager = Self.dbManager
+        let metadata = remoteItem.toItemMetadata(account: Self.account)
+        let folderMetadata = remoteFolder.toItemMetadata(account: Self.account)
+        let originalPath = metadata.remotePath()
+        let originalData = try XCTUnwrap(remoteItem.data)
+        dbManager.addItemMetadata(metadata)
+        XCTAssertNil(dbManager.directoryMetadata(ocId: folderMetadata.ocId))
+
+        var targetMetadata = SendableItemMetadata(value: metadata)
+        targetMetadata.serverUrl = remoteFolder.remotePath
+        let item = Item(
+            metadata: metadata,
+            parentItemIdentifier: .rootContainer,
+            account: Self.account,
+            remoteInterface: remoteInterface,
+            dbManager: dbManager
+        )
+        let target = Item(
+            metadata: targetMetadata,
+            parentItemIdentifier: .init(remoteFolder.identifier),
+            account: Self.account,
+            remoteInterface: remoteInterface,
+            dbManager: dbManager
+        )
+
+        try await assertMoveDeferred(item: item, target: target, remoteInterface: remoteInterface)
+
+        dbManager.addItemMetadata(folderMetadata)
+        let (movedItem, retryError) = await item.modify(
+            itemTarget: target,
+            changedFields: [.parentItemIdentifier],
+            contents: nil,
+            dbManager: dbManager
+        )
+        XCTAssertNil(retryError)
+        let moved = try XCTUnwrap(movedItem)
+        XCTAssertEqual(moved.itemIdentifier, item.itemIdentifier)
+        XCTAssertEqual(moved.parentItemIdentifier, target.parentItemIdentifier)
+        XCTAssertEqual(remoteInterface.lastMoveRemotePathSource, originalPath)
+        XCTAssertEqual(remoteItem.identifier, metadata.ocId)
+        XCTAssertEqual(remoteItem.remotePath, targetMetadata.remotePath())
+        XCTAssertEqual(remoteItem.data, originalData)
+        XCTAssertEqual(remoteFolder.children.map(\.identifier), [metadata.ocId])
+        XCTAssertEqual(remoteInterface.uploadOperationCount, 0)
+        XCTAssertEqual(remoteInterface.downloadOperationCount, 0)
+        let stored = try XCTUnwrap(dbManager.itemMetadata(ocId: metadata.ocId))
+        XCTAssertEqual(stored.remotePath(), targetMetadata.remotePath())
+        XCTAssertFalse(stored.deleted)
+    }
+
     /// Real Nextcloud servers echo the upload's `X-OC-Mtime` back via a
     /// `Last-Modified` IMF-fixdate, which collapses to 1 s precision. APFS stores
     /// sub-second mtimes, so if the file provider trusted the server's response
