@@ -162,13 +162,16 @@ public extension Item {
         }
 
         logger.info("Successfully deleted item.", [.item: ocId, .url: serverFileNameUrl])
-        deletionCompleted = true
 
         guard trashing else {
-            handleMetadataDeletion()
+            guard handleMetadataDeletion() else {
+                return NSFileProviderError(.cannotSynchronize)
+            }
+            deletionCompleted = true
             return nil
         }
 
+        deletionCompleted = true
         return handleMetadataTrashModification()
     }
 
@@ -186,7 +189,6 @@ public extension Item {
         )
     }
 
-    @discardableResult
     private func handleMetadataDeletion() -> Bool {
         let ocId = metadata.ocId
 
