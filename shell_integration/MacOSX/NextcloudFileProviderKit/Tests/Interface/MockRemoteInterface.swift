@@ -585,6 +585,20 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
     public var downloadRequest: DownloadRequest?
     public var downloadTask: URLSessionTask?
     public var downloadError: NKError?
+    public struct DownloadResponseOverride {
+        let statusCode: Int
+        let headers: [String: String]
+        let data: Data
+
+        public init(statusCode: Int, headers: [String: String], data: Data) {
+            self.statusCode = statusCode
+            self.headers = headers
+            self.data = data
+        }
+    }
+
+    /// Override the full-file GET response and body in tests of incomplete downloads.
+    public var downloadResponseOverride: DownloadResponseOverride?
     public private(set) var downloadOperationCount = 0
     public private(set) var downloadDestinationURL: URL?
     public var thumbnailHandler: (@Sendable (URL, @Sendable @escaping (URLSessionTask) -> Void) async -> Void)?
@@ -1253,7 +1267,7 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
                 try fm.createDirectory(at: localUrl, withIntermediateDirectories: true)
             } else {
                 print("Writing data to \(localUrl) for item \(item.name)")
-                try item.data?.write(to: localUrl)
+                try (downloadResponseOverride?.data ?? item.data)?.write(to: localUrl)
             }
         } catch {
             print("Could not write item data: \(error)")
@@ -1261,6 +1275,24 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
         }
 
         await downloadCompletionHandler?()
+        if let responseOverride = downloadResponseOverride, let requestURL = URL(string: serverUrlFileName) {
+            let response = HTTPURLResponse(
+                url: requestURL,
+                statusCode: responseOverride.statusCode,
+                httpVersion: "HTTP/1.1",
+                headerFields: responseOverride.headers
+            )
+            let download = AFDownloadResponse<URL?>(
+                request: nil,
+                response: response,
+                fileURL: localUrl,
+                resumeData: nil,
+                metrics: nil,
+                serializationDuration: 0,
+                result: .success(localUrl)
+            )
+            return (account.ncKitAccount, download, .success)
+        }
         return (account.ncKitAccount, nil, .success)
     }
 
