@@ -104,7 +104,10 @@ public extension FilesDatabaseManager {
     /// framework to evict strict-pinned content, avoiding -2008 NonEvictable
     /// (#9891, #10085).
     ///
-    func evictableDescendantFileIdentifiers(directoryMetadata: SendableItemMetadata) -> [NSFileProviderItemIdentifier] {
+    /// Returns `nil` when the lookup fails, distinguishing that from a folder with nothing to evict.
+    func evictableDescendantFileIdentifiers(
+        directoryMetadata: SendableItemMetadata
+    ) -> [NSFileProviderItemIdentifier]? {
         let directoryServerUrl = fullServerPathUrl(for: directoryMetadata)
 
         return read("Could not fetch evictable descendants of a directory.", [.url: directoryServerUrl]) { db in
@@ -116,7 +119,7 @@ public extension FilesDatabaseManager {
                 .select(ItemMetadataRecord.Columns.ocId, as: String.self)
                 .fetchAll(db)
                 .map { NSFileProviderItemIdentifier($0) }
-        } ?? []
+        }
     }
 
     ///
