@@ -101,8 +101,7 @@ public extension FilesDatabaseManager {
     /// Used by the folder "Remove downloaded items" handler to evict descendants
     /// individually rather than calling `evictItem` on the directory: this honors
     /// any individually-pinned descendant (left materialized) and never asks the
-    /// framework to evict strict-pinned content, avoiding -2008 NonEvictable
-    /// (#9891, #10085).
+    /// framework to evict strict-pinned content, avoiding -2008 NonEvictable (#9891, #10085).
     ///
     /// Returns `nil` when the lookup fails, distinguishing that from a folder with nothing to evict.
     func evictableDescendantFileIdentifiers(
