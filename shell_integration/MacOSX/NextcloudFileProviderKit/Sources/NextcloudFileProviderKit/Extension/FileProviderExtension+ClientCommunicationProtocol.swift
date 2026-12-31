@@ -80,7 +80,7 @@ extension FileProviderExtension: ClientCommunicationProtocol {
             return
         }
 
-        logger.info("Received file ID changes for locally known metadata. Signalling enumerator.")
+        logger.info("Received file ID changes that may affect locally known metadata. Signalling enumerator.")
         notifyChange()
         completionHandler(true)
     }
