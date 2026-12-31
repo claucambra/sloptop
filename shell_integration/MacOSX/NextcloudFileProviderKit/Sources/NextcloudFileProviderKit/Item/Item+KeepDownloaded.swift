@@ -25,7 +25,9 @@ public extension Item {
     /// content is pulled down immediately and automatically rather than lazily.
     ///
     func set(keepDownloaded: Bool, domain: NSFileProviderDomain) async throws {
-        _ = try dbManager.set(keepDownloaded: keepDownloaded, for: metadata)
+        if keepDownloaded {
+            _ = try dbManager.set(keepDownloaded: true, for: metadata)
+        }
 
         guard let manager = NSFileProviderManager(for: domain) else {
             if #available(macOS 14.1, *) {
@@ -49,17 +51,13 @@ public extension Item {
             try await enumerateSubtreeBreadthFirst(domain: domain)
         }
 
-        try await signalKeepDownloaded(keepDownloaded: keepDownloaded, identifier: itemIdentifier, isDirectory: metadata.directory, isDownloaded: isDownloaded, manager: manager)
-
-        // When disabling, fragment the chain of pinned ancestors above this
-        // item so the unpin actually takes effect against
-        // `.downloadEagerlyAndKeepDownloaded` inheritance (#9891). Siblings at
-        // every level retain their pin via the flag already set on them by
-        // the original recursive enable; we only need to flip the path
-        // ancestors themselves to `.inherited`.
+        // When disabling, clear the target and fragment the chain of pinned
+        // ancestors in one database transaction before signaling any change.
         if !keepDownloaded {
             try await fragmentPathToRoot(manager: manager)
         }
+
+        try await signalKeepDownloaded(keepDownloaded: keepDownloaded, identifier: itemIdentifier, isDirectory: metadata.directory, isDownloaded: isDownloaded, manager: manager)
 
         guard metadata.directory else { return }
 
@@ -130,16 +128,15 @@ public extension Item {
     /// in isolation leaves the descendant's `keepDownloaded == false` but its
     /// effective policy unchanged because some ancestor still resolves to the
     /// strict value. To actually free the descendant we have to cut the
-    /// ancestors out of the strict-pin chain. Siblings at each level retain
-    /// their pin via the flag already set on them by the original recursive
-    /// enable, so no sibling write is needed (#9891).
+    /// ancestors out of the strict-pin chain. Already-pinned siblings retain
+    /// their flags, and previously inherited siblings are pinned explicitly
+    /// before the ancestors are cleared (#9891).
     ///
-    /// The walk stops at the first ancestor that is not pinned; if no pinned
-    /// ancestor exists, this is a no-op (the unpin gesture targets the pin
-    /// root itself or there was no pin tree).
+    /// The ancestor walk stops at the first ancestor that is not pinned.
+    /// If no pinned ancestor exists, only the target's flag is cleared.
     ///
     private func fragmentPathToRoot(manager: NSFileProviderManager) async throws {
-        let outcome = fragmentPathToRootInDatabase()
+        let outcome = try fragmentPathToRootInDatabase()
 
         // Cousins newly transitioned from `.inherited` (under a strict-pinned
         // ancestor) to an explicit pin must be told to the framework so it
@@ -154,7 +151,7 @@ public extension Item {
             }
         }
 
-        // Apply ancestor flips top-down (pin root first). Order does not affect
+        // Signal ancestor flips top-down (pin root first). Order does not affect
         // correctness — each ancestor is independent — but matches the
         // conceptual order of "cut from the top of the strict-pin chain
         // downward".
@@ -182,9 +179,9 @@ public extension Item {
 
     ///
     /// Database-only counterpart to ``fragmentPathToRoot(manager:)``.
-    /// Walks parents, pins every off-path immediate child ("cousin") that
-    /// isn't already pinned, then flips every pinned ancestor's flag to
-    /// `false`. The framework-side signaling is the caller's job.
+    /// Clears the target and every pinned ancestor in the same transaction
+    /// that explicitly pins off-path immediate children ("cousins").
+    /// The framework-side signaling is the caller's job.
     ///
     /// Why pin cousins explicitly instead of trusting the original recursive
     /// enable: the recursive enable runs once at pin time and only sees
@@ -197,45 +194,17 @@ public extension Item {
     /// Exposed at module scope so tests can verify the flag mutations
     /// without needing a registered file provider domain.
     ///
-    internal func fragmentPathToRootInDatabase() -> FragmentationOutcome {
-        // (ancestor, ocId of the child along the path) bottom-up.
-        var pinnedAncestorsAndPathChildren: [(ancestor: SendableItemMetadata, pathChildOcId: String)] = []
-        var cursor = metadata
-
-        while let parent = dbManager.parentDirectoryMetadataForItem(cursor) {
-            guard parent.keepDownloaded else {
-                break
-            }
-
-            pinnedAncestorsAndPathChildren.append((ancestor: parent, pathChildOcId: cursor.ocId))
-            cursor = parent
+    internal func fragmentPathToRootInDatabase() throws -> FragmentationOutcome {
+        do {
+            let outcome = try dbManager.clearKeepDownloadedAndFragmentPath(from: metadata)
+            return FragmentationOutcome(
+                unpinnedAncestors: outcome.unpinnedAncestors,
+                newlyPinnedCousins: outcome.newlyPinnedCousins
+            )
+        } catch {
+            logger.error("Could not clear keep-downloaded path.", [.item: itemIdentifier, .error: error])
+            throw NSFileProviderError(.cannotSynchronize)
         }
-
-        var newlyPinnedCousins: [SendableItemMetadata] = []
-
-        for (ancestor, pathChildOcId) in pinnedAncestorsAndPathChildren {
-            // Pin every immediate child of this ancestor except the one along
-            // the path. Cousins already flagged are skipped to avoid noisy
-            // DB writes (and noisy framework signals downstream).
-            for cousin in dbManager.immediateChildItems(directoryMetadata: ancestor) where cousin.ocId != pathChildOcId && !cousin.keepDownloaded {
-                do {
-                    _ = try dbManager.set(keepDownloaded: true, for: cousin)
-                    newlyPinnedCousins.append(cousin)
-                } catch {
-                    logger.error("Could not pin off-path sibling while fragmenting unpin path.", [.item: cousin.ocId, .name: cousin.fileName, .error: error])
-                }
-            }
-
-            // Then flip the ancestor itself.
-            do {
-                _ = try dbManager.set(keepDownloaded: false, for: ancestor)
-            } catch {
-                logger.error("Could not clear keep-downloaded on ancestor while fragmenting unpin path.", [.item: ancestor.ocId, .name: ancestor.fileName, .error: error])
-                continue
-            }
-        }
-
-        return FragmentationOutcome(unpinnedAncestors: pinnedAncestorsAndPathChildren.map(\.ancestor), newlyPinnedCousins: newlyPinnedCousins)
     }
 
     ///
