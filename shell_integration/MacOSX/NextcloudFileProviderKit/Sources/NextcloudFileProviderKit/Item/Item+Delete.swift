@@ -81,8 +81,11 @@ public extension Item {
 
         guard !isExcluded else {
             logger.info("File is in the ignore list. Will delete from local database with no remote effect.", [.item: itemIdentifier, .name: filename])
+            guard dbManager.deleteItemMetadata(ocId: ocId) else {
+                return NSFileProviderError(.cannotSynchronize)
+            }
+
             deletionCompleted = true
-            dbManager.deleteItemMetadata(ocId: ocId)
             return nil
         }
 

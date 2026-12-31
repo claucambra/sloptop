@@ -831,6 +831,23 @@ final class ItemDeleteTests: NextcloudFileProviderKitTestCase {
             remoteInterface: remoteInterface,
             dbManager: Self.dbManager
         )
+        let storedBeforeFailure = try XCTUnwrap(Self.dbManager.itemMetadata(ocId: metadata.ocId))
+        XCTAssertFalse(storedBeforeFailure.deleted)
+        try Self.dbManager.setItemMetadataWriteFailureForTesting(true, ocId: metadata.ocId)
+        defer { try? Self.dbManager.setItemMetadataWriteFailureForTesting(false) }
+        let failedError = await item.delete(
+            trashing: false,
+            domain: nil,
+            ignoredFiles: ignoredMatcher,
+            dbManager: Self.dbManager
+        )
+        XCTAssertEqual((failedError as? NSFileProviderError)?.code, .cannotSynchronize)
+        XCTAssertEqual(Self.dbManager.itemMetadata(ocId: metadata.ocId), storedBeforeFailure)
+        XCTAssertNil(remoteInterface.lastDeleteRemotePath)
+        XCTAssertEqual(rootItem.children.map(\.identifier), [remoteFile.identifier])
+        XCTAssertEqual(remoteFile.data, Data("ignored contents".utf8))
+
+        try Self.dbManager.setItemMetadataWriteFailureForTesting(false)
         let error = await item.delete(
             trashing: false,
             domain: nil,
@@ -839,6 +856,9 @@ final class ItemDeleteTests: NextcloudFileProviderKitTestCase {
         )
         XCTAssertNil(error)
         XCTAssertEqual(Self.dbManager.itemMetadata(ocId: metadata.ocId)?.deleted, true)
+        XCTAssertNil(remoteInterface.lastDeleteRemotePath)
+        XCTAssertEqual(rootItem.children.map(\.identifier), [remoteFile.identifier])
+        XCTAssertEqual(remoteFile.data, Data("ignored contents".utf8))
 
         let read = await Enumerator.readServerUrl(rootItem.remotePath, account: Self.account, remoteInterface: remoteInterface, dbManager: Self.dbManager, log: FileProviderLogMock())
         XCTAssertNil(read.error)
