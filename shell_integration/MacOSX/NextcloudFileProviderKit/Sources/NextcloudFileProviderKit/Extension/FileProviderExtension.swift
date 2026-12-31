@@ -518,7 +518,7 @@ import OSLog
     public func deleteItem(
         identifier: NSFileProviderItemIdentifier,
         baseVersion _: NSFileProviderItemVersion,
-        options _: NSFileProviderDeleteItemOptions = [],
+        options: NSFileProviderDeleteItemOptions = [],
         request _: NSFileProviderRequest,
         completionHandler: @Sendable @escaping (Error?) -> Void
     ) -> Progress {
@@ -575,7 +575,12 @@ import OSLog
             }
 
             logger.debug("Found item for identifier.", [.item: identifier, .name: item.filename])
-            let error = await item.delete(domain: domain, ignoredFiles: ignoredFiles, dbManager: dbManager)
+            let error = await item.delete(
+                options: options,
+                domain: domain,
+                ignoredFiles: ignoredFiles,
+                dbManager: dbManager
+            )
 
             if error != nil {
                 insertErrorAction(actionId)
