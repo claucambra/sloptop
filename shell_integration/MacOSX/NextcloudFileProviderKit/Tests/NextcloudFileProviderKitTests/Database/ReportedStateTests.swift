@@ -328,7 +328,7 @@ extension DatabaseTestSuites {
             v1.downloaded = true
             manager.addItemMetadata(v1)
             manager.markReported([v1])
-            manager.setMaterializationStates([(ocId: "file", downloaded: false, visitedDirectory: false)])
+            manager.setMaterializationStates([.init(ocId: "file", downloaded: false, visitedDirectory: false)])
             let queued = try #require(manager.pendingWorkingSetChanges(since: anchorDate))
             #expect(queued.updated.map(\.etag) == ["v1"])
 
@@ -345,7 +345,7 @@ extension DatabaseTestSuites {
             v2.etag = "v2"
             manager.addItemMetadata(v2)
             manager.markReported([v2])
-            manager.setMaterializationStates([(ocId: "file", downloaded: true, visitedDirectory: nil)])
+            manager.setMaterializationStates([.init(ocId: "file", downloaded: true, visitedDirectory: nil)])
             let markLeftByThePage = try #require(manager.revisionsForTesting(ocId: "file")?.reported)
 
             let observer = MockChangeObserver(enumerator: enumerator)
