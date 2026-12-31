@@ -632,10 +632,7 @@ public extension Item {
         } else {
             guard let parentItemMetadata = dbManager.directoryMetadata(ocId: newParentItemIdentifier.rawValue) else {
                 logger.error("Not modifying item, could not find metadata for target parentItemIdentifier \"\(newParentItemIdentifier.rawValue)\"!", [.item: modifiedItem])
-                return (
-                    nil,
-                    NSError.fileProviderErrorForNonExistentItem(withIdentifier: itemIdentifier)
-                )
+                return (nil, NSFileProviderError(.cannotSynchronize))
             }
 
             guard !parentItemMetadata.isAtHoldingPath || !changedFields.contains(.parentItemIdentifier) else {
