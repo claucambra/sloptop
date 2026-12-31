@@ -646,6 +646,106 @@ struct EnumeratorPersistenceTests {
         #expect(manager.itemMetadata(ocId: file.identifier)?.etag == "file-v1")
     }
 
+    @Test func aDirectoryRevivedAtAnotherParentIsNotDeletedByAnEarlierScanListing() async throws {
+        let root = try #require(folder.parent)
+        let account = self.account
+        let manager = self.manager
+
+        func makeDirectory(_ name: String, in parent: MockRemoteItem) -> MockRemoteItem {
+            let directory = MockRemoteItem(
+                identifier: name, versionIdentifier: "\(name)-v1", name: name,
+                remotePath: parent.remotePath + "/" + name, directory: true,
+                account: account.ncKitAccount, username: account.username,
+                userId: account.id, serverUrl: account.serverUrl
+            )
+            directory.parent = parent
+            parent.children.append(directory)
+            return directory
+        }
+
+        let barrier = makeDirectory("barrier", in: folder)
+        let moved = makeDirectory("moved", in: folder)
+        let destination = makeDirectory("destination", in: root)
+        folder.children.removeAll { $0.identifier == file.identifier }
+        file.parent = barrier
+        file.remotePath = barrier.remotePath + "/" + file.name
+        barrier.children.append(file)
+
+        let movedChild = MockRemoteItem(
+            identifier: "moved-child", versionIdentifier: "child-v1", name: "child.txt",
+            remotePath: moved.remotePath + "/child.txt", data: Data([1, 2, 3]),
+            account: account.ncKitAccount, username: account.username,
+            userId: account.id, serverUrl: account.serverUrl
+        )
+        movedChild.parent = moved
+        moved.children = [movedChild]
+
+        for directory in [barrier, moved, destination] {
+            var metadata = directory.toItemMetadata(account: account)
+            metadata.visitedDirectory = directory !== destination
+            metadata.syncTime = anchorDate.addingTimeInterval(-60)
+            manager.addItemMetadata(metadata)
+        }
+        for child in [file, movedChild] {
+            var metadata = child.toItemMetadata(account: account)
+            metadata.downloaded = true
+            metadata.syncTime = anchorDate.addingTimeInterval(-60)
+            manager.addItemMetadata(metadata)
+        }
+        barrier.versionIdentifier = "barrier-v2"
+
+        let destinationPath = destination.remotePath
+        let movedPath = destinationPath + "/" + moved.name
+        let move = await remote.move(
+            remotePathSource: moved.remotePath, remotePathDestination: movedPath, account: account
+        )
+        try #require(move.error == .success)
+
+        let movedID = moved.identifier
+        let childID = movedChild.identifier
+        let barrierPath = barrier.remotePath
+        let independentRemote = MockRemoteInterface(account: account, rootItem: root)
+        remote.enumerateCallHandler = { path, _, _, _, _, _, _, _ in
+            #expect(path != destinationPath && path != movedPath)
+            if path == barrierPath {
+                #expect(manager.itemMetadata(ocId: movedID)?.deleted == true)
+            }
+        }
+        remote.enumerateHandler = {
+            // A's successful listing must have committed the omission before this independent read.
+            guard manager.itemMetadata(ocId: movedID)?.deleted == true else { return }
+            for path in [destinationPath, movedPath] {
+                let read = await Enumerator.readServerUrl(
+                    path, account: account, remoteInterface: independentRemote,
+                    dbManager: manager, log: FileProviderLogMock()
+                )
+                #expect(read.error == nil)
+            }
+            #expect(manager.itemMetadata(ocId: movedID)?.deleted == false)
+            #expect(manager.itemMetadata(ocId: movedID)?.serverUrl == destinationPath)
+            #expect(manager.itemMetadata(ocId: childID)?.deleted == false)
+            #expect(manager.itemMetadata(ocId: childID)?.serverUrl == movedPath)
+        }
+        defer {
+            remote.enumerateCallHandler = nil
+            remote.enumerateHandler = nil
+        }
+
+        let observer = try MockChangeObserver(enumerator: makeEnumerator(.workingSet))
+        let anchor = Enumerator.syncAnchor(at: anchorDate, storeIdentity: manager.storeIdentity)
+        try await observer.enumerateChanges(from: anchor)
+        await MainActor.run {}
+
+        #expect(independentRemote.readOperationCount == 2, "Both independent listings must have run.")
+        #expect(observer.error == nil)
+        #expect(!observer.deletedItemIdentifiers.contains(NSFileProviderItemIdentifier(movedID)))
+        #expect(!observer.deletedItemIdentifiers.contains(NSFileProviderItemIdentifier(childID)))
+        #expect(manager.itemMetadata(ocId: movedID)?.deleted == false)
+        #expect(manager.itemMetadata(ocId: movedID)?.serverUrl == destinationPath)
+        #expect(manager.itemMetadata(ocId: childID)?.deleted == false)
+        #expect(manager.itemMetadata(ocId: childID)?.serverUrl == movedPath)
+    }
+
     private func readFolder() async -> RemoteReadResult {
         await Enumerator.readServerUrl(
             folder.remotePath,

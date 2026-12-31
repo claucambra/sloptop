@@ -419,6 +419,14 @@ extension Enumerator {
                     return nil
                 }
 
+                // A newer listing may have revived a directory at another location since it was reported missing.
+                if deletedMetadata.directory, let current, current.directory, !current.deleted,
+                   !current.hasSameLocation(as: deletedMetadata)
+                {
+                    logger.debug("Ignoring stale deletion of moved directory.", [.item: deletedMetadata.ocId])
+                    return nil
+                }
+
                 // A move that reached the database during the scan makes a 404 about the old path, not the item.
                 if notFoundOcIds.contains(deletedMetadata.ocId), let current, !current.hasSameRemotePath(as: deletedMetadata.remotePath()) {
                     logger.debug("Ignoring deletion of an item that has since moved.", [.item: deletedMetadata.ocId])
