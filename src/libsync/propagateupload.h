@@ -331,6 +331,7 @@ private:
      * If we are resuming, this is the first chunk we need to send
      */
     int _startChunk = 0;
+    bool _resuming = false; /// Resumed uploads may already have later chunks on the server, even when starting at chunk zero.
     /**
      * This is the next chunk that we need to send. Starting from 0 even if _startChunk != 0
      * (In other words,  _startChunk + _currentChunk is really the number of the chunk we need to send next)
