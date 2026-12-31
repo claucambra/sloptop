@@ -2106,6 +2106,49 @@ final class ItemFetchTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(dbManager.itemMetadata(ocId: ocId)?.downloaded, true)
     }
 
+    private func assertFetchRejectsIncompleteResponse(statusCode: Int) async throws {
+        let (item, remoteInterface, remoteItem) = makeFetchItem()
+        let dbManager = Self.dbManager
+        let ocId = remoteItem.identifier
+        let fullContents = try XCTUnwrap(remoteItem.data)
+        XCTAssertGreaterThan(fullContents.count, 1)
+        defer { removeDownloadedContents(remoteInterface: remoteInterface) }
+
+        remoteInterface.downloadResponseOverride = .init(
+            statusCode: statusCode,
+            headers: statusCode == 200 ? ["Content-Range": "bytes 0-0/\(fullContents.count)"] : [:],
+            data: Data(fullContents.prefix(1))
+        )
+        let (url, fetchedItem, error) = await item.fetchContents(dbManager: dbManager)
+        XCTAssertNil(url)
+        XCTAssertNil(fetchedItem)
+        XCTAssertEqual((error as? NSFileProviderError)?.code, .cannotSynchronize)
+        let failedDestination = try XCTUnwrap(remoteInterface.downloadDestinationURL)
+        defer { try? FileManager.default.removeItem(at: failedDestination) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: failedDestination.path))
+        let failedMetadata = try XCTUnwrap(dbManager.itemMetadata(ocId: ocId))
+        XCTAssertEqual(failedMetadata.status, Status.downloadError.rawValue)
+        XCTAssertFalse(failedMetadata.downloaded)
+        XCTAssertTrue(dbManager.pendingMaterializations.awaitingConfirmation(among: [item.itemIdentifier]).isEmpty)
+
+        remoteInterface.downloadResponseOverride = .init(statusCode: 200, headers: [:], data: fullContents)
+        let (retryURL, retryItem, retryError) = await item.fetchContents(dbManager: dbManager)
+        XCTAssertNil(retryError)
+        XCTAssertTrue(try XCTUnwrap(retryItem).isDownloaded)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(retryURL)), fullContents)
+        XCTAssertEqual(remoteInterface.downloadOperationCount, 2)
+        XCTAssertEqual(dbManager.itemMetadata(ocId: ocId)?.status, Status.normal.rawValue)
+        XCTAssertEqual(dbManager.itemMetadata(ocId: ocId)?.downloaded, true)
+    }
+
+    func testFetchRejectsPartialContentResponse() async throws {
+        try await assertFetchRejectsIncompleteResponse(statusCode: 206)
+    }
+
+    func testFetchRejectsContentRangeOnFullResponse() async throws {
+        try await assertFetchRejectsIncompleteResponse(statusCode: 200)
+    }
+
     func testFetchReturnsRetryableErrorWhenDownloadCompletionWriteFails() async throws {
         let (item, remoteInterface, remoteItem) = makeFetchItem()
         let dbManager = Self.dbManager
