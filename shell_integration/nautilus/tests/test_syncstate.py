@@ -99,6 +99,35 @@ class SocketTests(unittest.TestCase):
         self.assertEqual(self.commands, ['RETRIEVE_FILE_STATUS:/sync/one\n'.replace(chr(10), chr(10))])
         self.assertEqual(self.emblems, ['Nextcloud_sync'])
 
+    def test_send_failure_does_not_retain_previous_registered_root(self):
+        del self.state.sendCommand
+        self.peer.close()
+        self.state.sendCommand('RETRIEVE_FILE_STATUS:/sync/one\n')
+
+        self.assertFalse(self.state.connected)
+        self.assertEqual(self.sock.fileno(), -1)
+        self.assertEqual(self.state._watch_id, 0)
+        self.assertEqual(glib.removed, [42])
+        self.assertEqual(glib.retries, [(5000, self.state._connectToSocketServer)])
+
+        next_sock, next_peer = socket.socketpair()
+        self.addCleanup(next_sock.close)
+        self.addCleanup(next_peer.close)
+        self.state._sock = next_sock
+        self.state.connected = True
+        self.state._watch_id = 43
+        self.state.sendCommand = self.commands.append
+        next_peer.sendall(b'REGISTER_PATH:/other/\n')
+        self.assertTrue(self.state._handle_notify(None, None))
+
+        self.assertEqual(self.responses, [('REGISTER_PATH', ['/other/'])])
+        self.assertEqual(self.state.registered_paths, {'/other/': 1})
+        self.assertEqual(self.invalidations, [(False, [])])
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.state.nautilusVFSFile_table, {
+            '/sync/one': {'item': self.item, 'state': None, 'skipNextUpdate': False}
+        })
+
     def test_last_unregister_removes_the_watch_once_and_notifies(self):
         self.peer.sendall(b'UNREGISTER_PATH:/sync/\n')
         self.state._handle_notify(None, None)
