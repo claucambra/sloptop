@@ -70,6 +70,15 @@ class SocketConnect(GObject.GObject):
         self._remainder = b''
         GObject.timeout_add(5000, self._connectToSocketServer)
 
+    def _reset_registered_paths(self):
+        self.registered_paths.clear()
+        items = list(self.nautilusVFSFile_table.values())
+        for entry in items:
+            # Keep the visible item handles so REGISTER_PATH can refresh them.
+            entry['state'] = None
+            entry['skipNextUpdate'] = False
+            entry['item'].invalidate_extension_info()
+
     def sendCommand(self, cmd):
         # print("Server command: " + cmd)
         if self.connected:
@@ -78,6 +87,7 @@ class SocketConnect(GObject.GObject):
             except:
                 print("Sending failed.")
                 self.reconnect()
+                self._reset_registered_paths()
         else:
             print("Cannot send, not connected!")
 
@@ -136,13 +146,7 @@ class SocketConnect(GObject.GObject):
         if not received:
             # Returning False retires this watch; reconnect must not remove it again.
             self.reconnect(remove_watch=False)
-            self.registered_paths.clear()
-            items = list(self.nautilusVFSFile_table.values())
-            for entry in items:
-                # Keep the visible item handles so REGISTER_PATH can refresh them.
-                entry['state'] = None
-                entry['skipNextUpdate'] = False
-                entry['item'].invalidate_extension_info()
+            self._reset_registered_paths()
             return False
 
         self._remainder += received
