@@ -14,6 +14,9 @@
 #include <syncengine.h>
 
 #include <QtTest>
+#include <QCryptographicHash>
+#include <QFile>
+#include <QScopeGuard>
 #include <QTextCodec>
 
 using namespace OCC;
@@ -648,6 +651,155 @@ private Q_SLOTS:
         QCOMPARE(fakeFolder.uploadState().children.count(), 1);
         QCOMPARE(fakeFolder.uploadState().children.first().name, chunkFolder.name);
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
+    }
+
+    void testResumeRequiresCompatibleLocalChecksum_data()
+    {
+        QTest::addColumn<bool>("changedContents");
+        QTest::addColumn<bool>("missingSavedChecksum");
+        QTest::newRow("changed contents") << true << false;
+        QTest::newRow("unchanged contents") << false << false;
+        QTest::newRow("unchanged contents without saved checksum") << false << true;
+    }
+
+    void testResumeRequiresCompatibleLocalChecksum()
+    {
+        QFETCH(bool, changedContents);
+        QFETCH(bool, missingSavedChecksum);
+
+        const auto previousChecksumType = qgetenv("OWNCLOUD_CONTENT_CHECKSUM_TYPE");
+        const auto restoreChecksumType = qScopeGuard([previousChecksumType] {
+            if (previousChecksumType.isNull()) {
+                qunsetenv("OWNCLOUD_CONTENT_CHECKSUM_TYPE");
+            } else {
+                qputenv("OWNCLOUD_CONTENT_CHECKSUM_TYPE", previousChecksumType);
+            }
+        });
+        qputenv("OWNCLOUD_CONTENT_CHECKSUM_TYPE", "SHA1");
+
+        FakeFolder folder{FileInfo{}};
+        auto &engine = folder.syncEngine();
+        engine.account()->setCapabilities({
+            {QStringLiteral("dav"), QVariantMap{{QStringLiteral("chunking"), QStringLiteral("1.0")}}},
+            {QStringLiteral("checksums"), QVariantMap{
+                {QStringLiteral("preferredUploadType"), QStringLiteral("SHA1")},
+                {QStringLiteral("supportedTypes"), QVariantList{QStringLiteral("SHA1")}},
+            }},
+        });
+
+        constexpr int chunkSize = 10;
+        constexpr int size = 24;
+        setChunkSize(engine, chunkSize);
+        auto options = engine.syncOptions();
+        options._targetChunkUploadDuration = std::chrono::milliseconds{0};
+        engine.setSyncOptions(options);
+
+        const auto file = QStringLiteral("file");
+        const auto localPath = folder.localPath() + file;
+        const QByteArray originalBytes(size, 'A');
+        const QByteArray currentBytes(size, changedContents ? 'B' : 'A');
+        const auto checksumHeader = [](const QByteArray &bytes) {
+            return QByteArrayLiteral("SHA1:") + QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex();
+        };
+        const auto readLocalBytes = [&] {
+            QFile localFile(localPath);
+            return localFile.open(QIODevice::ReadOnly) ? localFile.readAll() : QByteArray();
+        };
+        folder.localModifier().insert(file, size, 'A');
+
+        // Save exactly one chunk, then reject the next chunk temporarily.
+        QList<qint64> initialOffsets;
+        folder.setServerOverride([&](QNetworkAccessManager::Operation op, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (op != QNetworkAccessManager::PutOperation || !request.url().path().startsWith(sUploadUrl.path())) {
+                return nullptr;
+            }
+            initialOffsets.append(request.rawHeader("OC-Chunk-Offset").toLongLong());
+            if (initialOffsets.size() == 2) {
+                return new FakeErrorReply(op, request, &engine, 503);
+            }
+            return nullptr;
+        });
+
+        ItemCompletedSpy failed(folder);
+        const auto initialSuccess = folder.syncOnce();
+        folder.setServerOverride({});
+        QVERIFY(!initialSuccess);
+        QCOMPARE(initialOffsets, (QList<qint64>{0, chunkSize}));
+        QCOMPARE(failed.findItem(file)->_status, SyncFileItem::NormalError);
+        QCOMPARE(failed.findItem(file)->_httpErrorCode, quint16(503));
+        QVERIFY(!folder.remoteModifier().find(file));
+        QCOMPARE(readLocalBytes(), originalBytes);
+
+        auto savedUpload = engine.journal()->getUploadInfo(file);
+        QVERIFY(savedUpload._valid);
+        QVERIFY(savedUpload.isChunked());
+        QCOMPARE(savedUpload._size, qint64(size));
+        QCOMPARE(savedUpload._contentChecksum, checksumHeader(originalBytes));
+        QCOMPARE(folder.uploadState().children.size(), 1);
+        const auto savedFolder = folder.uploadState().children.first();
+        QCOMPARE(savedFolder.name, QString::number(savedUpload._transferid));
+        QCOMPARE(savedFolder.children.size(), 1);
+        QCOMPARE(savedFolder.children.first().size, qint64(chunkSize));
+        QCOMPARE(savedFolder.children.first().contentChar, 'A');
+
+        if (changedContents) {
+            // Simulate a same-size replacement that preserves modification time.
+            folder.localModifier().setContents(file, 'B');
+            folder.localModifier().setModTime(file, QDateTime::fromSecsSinceEpoch(savedUpload._modtime));
+        }
+        QCOMPARE(readLocalBytes(), currentBytes);
+        QCOMPARE(qint64(FileSystem::getModTime(localPath)), savedUpload._modtime);
+
+        if (missingSavedChecksum) {
+            savedUpload._contentChecksum.clear();
+            engine.journal()->setUploadInfo(file, savedUpload);
+            QVERIFY(engine.journal()->commit(QStringLiteral("fixture without saved checksum")));
+        }
+
+        // Bypass only this disposable file's error backoff.
+        engine.journal()->wipeErrorBlacklistEntry(file);
+        QList<qint64> retryOffsets;
+        int oldFolderDeletes = 0;
+        folder.setServerOverride([&](QNetworkAccessManager::Operation op, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if (!request.url().path().startsWith(sUploadUrl.path())) {
+                return nullptr;
+            }
+            const auto verb = request.attribute(QNetworkRequest::CustomVerbAttribute).toByteArray();
+            if ((op == QNetworkAccessManager::DeleteOperation || verb == "DELETE")
+                && getFilePathFromUrl(request.url()) == savedFolder.name) {
+                ++oldFolderDeletes;
+            }
+            if (op == QNetworkAccessManager::PutOperation) {
+                retryOffsets.append(request.rawHeader("OC-Chunk-Offset").toLongLong());
+                if (changedContents && retryOffsets.size() == 1 && retryOffsets.constFirst() != 0) {
+                    // Do not let the fake server attempt to assemble mixed bytes.
+                    return new FakeErrorReply(op, request, &engine, 400);
+                }
+            }
+            return nullptr;
+        });
+
+        ItemCompletedSpy recovered(folder);
+        const auto retrySuccess = folder.syncOnce();
+        folder.setServerOverride({});
+        QCOMPARE(retryOffsets, changedContents ? (QList<qint64>{0, chunkSize, 2 * chunkSize}) : (QList<qint64>{chunkSize, 2 * chunkSize}));
+        QCOMPARE(oldFolderDeletes, changedContents ? 1 : 0);
+        QVERIFY(retrySuccess);
+        QCOMPARE(recovered.findItem(file)->_status, SyncFileItem::Success);
+        QCOMPARE(readLocalBytes(), currentBytes);
+
+        const auto *const remote = folder.remoteModifier().find(file);
+        QVERIFY(remote);
+        QCOMPARE(remote->size, qint64(size));
+        QCOMPARE(remote->contentChar, changedContents ? 'B' : 'A');
+        SyncJournalFileRecord record;
+        QVERIFY(engine.journal()->getFileRecord(file, &record));
+        QVERIFY(record.isValid());
+        QCOMPARE(record._fileSize, qint64(size));
+        QCOMPARE(record._fileId, remote->fileId);
+        QCOMPARE(record._etag, remote->etag);
+        QCOMPARE(record._checksumHeader, checksumHeader(currentBytes));
+        QVERIFY(!engine.journal()->getUploadInfo(file)._valid);
     }
 
     void testResumeServerDeletedChunks() {
