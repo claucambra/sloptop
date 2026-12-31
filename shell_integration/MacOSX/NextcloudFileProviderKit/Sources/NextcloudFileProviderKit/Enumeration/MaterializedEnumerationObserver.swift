@@ -93,7 +93,7 @@ public class MaterializedEnumerationObserver: NSObject, NSFileProviderEnumeratio
         var evictionCandidates = Set<NSFileProviderItemIdentifier>()
         var evictedItems = Set<NSFileProviderItemIdentifier>()
         var stillMaterializedItems = Set<NSFileProviderItemIdentifier>()
-        var materializationStates = [(ocId: String, downloaded: Bool?, visitedDirectory: Bool?)]()
+        var materializationStates = [FilesDatabaseManager.MaterializationState]()
 
         for metadata in metadataForMaterializedItems {
             let identifier = NSFileProviderItemIdentifier(metadata.ocId)
@@ -130,9 +130,9 @@ public class MaterializedEnumerationObserver: NSObject, NSFileProviderEnumeratio
                 logger.debug("Updating state for item to materialized.", [.item: enumeratedIdentifier, .name: metadata.fileName])
 
                 if metadata.directory {
-                    materializationStates.append((ocId: metadata.ocId, downloaded: nil, visitedDirectory: true))
+                    materializationStates.append(.init(ocId: metadata.ocId, downloaded: nil, visitedDirectory: true))
                 } else {
-                    materializationStates.append((ocId: metadata.ocId, downloaded: true, visitedDirectory: nil))
+                    materializationStates.append(.init(ocId: metadata.ocId, downloaded: true, visitedDirectory: nil))
                 }
             }
         }
@@ -172,7 +172,9 @@ public class MaterializedEnumerationObserver: NSObject, NSFileProviderEnumeratio
 
             logger.debug("Updating item state to dataless.", [.name: metadata.fileName, .item: candidateIdentifier])
 
-            materializationStates.append((ocId: metadata.ocId, downloaded: false, visitedDirectory: metadata.directory ? nil : false))
+            materializationStates.append(.init(
+                ocId: metadata.ocId, downloaded: false, visitedDirectory: metadata.directory ? nil : false
+            ))
             evictedItems.insert(candidateIdentifier)
         }
 
@@ -180,7 +182,10 @@ public class MaterializedEnumerationObserver: NSObject, NSFileProviderEnumeratio
         // thread, writing only the `downloaded` and `visitedDirectory` flags so a row that changed
         // since this pass read it, for example by a download finishing meanwhile, keeps its other
         // columns.
-        dbManager.setMaterializationStates(materializationStates, durability: .relaxed)
+        guard dbManager.setMaterializationStates(materializationStates, durability: .relaxed) else {
+            completionHandler([], [])
+            return
+        }
 
         logger.info("Reconciled materialized set.", [.materializedCount: stillMaterializedItems.count, .evictedCount: evictedItems.count, .deferredCount: unconfirmed.count])
 
