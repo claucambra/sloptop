@@ -22,6 +22,7 @@
 
 #include <QCryptographicHash>
 #include <QFile>
+#include <QScopeGuard>
 #include <QSaveFile>
 #include <QtTest>
 
@@ -3409,6 +3410,193 @@ private Q_SLOTS:
         QVERIFY(fakeFolder.syncOnce());
         const auto directoryItem = fakeFolder.remoteModifier().find("directory");
         QCOMPARE(directoryItem, nullptr);
+    }
+
+    void testLegacyChunkUploadRejectsPrematureFreshAcknowledgement_data()
+    {
+        QTest::addColumn<bool>("serverAssemblesChunks");
+        QTest::addColumn<int>("resumeChunk");
+        QTest::addColumn<bool>("parallelChunks");
+        QTest::newRow("legacy endpoint stores individual chunks sequentially") << false << -1 << false;
+        QTest::newRow("legacy endpoint stores individual chunks in parallel") << false << -1 << true;
+        QTest::newRow("fresh legacy upload assembled") << true << -1 << true;
+        QTest::newRow("resumed legacy upload assembled early") << true << 1 << false;
+        QTest::newRow("wrapped resume assembled early") << true << 0 << false;
+    }
+
+    void testLegacyChunkUploadRejectsPrematureFreshAcknowledgement()
+    {
+        QFETCH(bool, serverAssemblesChunks);
+        QFETCH(int, resumeChunk);
+        QFETCH(bool, parallelChunks);
+        const bool resume = resumeChunk >= 0;
+
+        const auto path = u"file"_s;
+        constexpr int chunkSize = 10;
+        constexpr int chunkCount = 3;
+        const QByteArray originalBytes(24, 'W');
+        FakeFolder fakeFolder{FileInfo{}};
+        fakeFolder.account()->setCapabilities({{QStringLiteral("dav"), QVariantMap{{QStringLiteral("chunkingParallelUploadDisabled"), !parallelChunks}}}});
+        const auto previousParallelChunk = qgetenv("OWNCLOUD_PARALLEL_CHUNK");
+        const bool parallelChunkWasSet = qEnvironmentVariableIsSet("OWNCLOUD_PARALLEL_CHUNK");
+        const auto restoreParallelChunk = qScopeGuard([previousParallelChunk, parallelChunkWasSet] {
+            if (parallelChunkWasSet) {
+                qputenv("OWNCLOUD_PARALLEL_CHUNK", previousParallelChunk);
+            } else {
+                qunsetenv("OWNCLOUD_PARALLEL_CHUNK");
+            }
+        });
+        qputenv("OWNCLOUD_PARALLEL_CHUNK", parallelChunks ? "true" : "false");
+
+        auto options = fakeFolder.syncEngine().syncOptions();
+        options._parallelNetworkJobs = parallelChunks ? 4 : 0;
+        options._initialChunkSize = chunkSize;
+        options.setMaxChunkSize(chunkSize);
+        options.setMinChunkSize(chunkSize);
+        fakeFolder.syncEngine().setSyncOptions(options);
+
+        fakeFolder.localModifier().insert(path, originalBytes.size(), 'W');
+        QMap<int, QByteArray> receivedChunks;
+        if (resume) {
+            // The legacy server already has all chunks except the resumed one.
+            // Its first resumed PUT should complete the whole file, even when
+            // the persisted chunk index wrapped back to zero.
+            for (int index = 0; index < chunkCount; ++index) {
+                if (index != resumeChunk) {
+                    receivedChunks.insert(index, originalBytes.mid(index * chunkSize, chunkSize));
+                }
+            }
+
+            SyncJournalDb::UploadInfo progress;
+            progress._valid = true;
+            progress._chunkUploadV1 = resumeChunk;
+            progress._transferid = 1234;
+            progress._modtime = FileSystem::getModTime(fakeFolder.localPath() + path);
+            progress._size = originalBytes.size();
+            fakeFolder.syncJournal().setUploadInfo(path, progress);
+            QVERIFY(fakeFolder.syncJournal().commit(u"fixture resumed legacy upload"_s));
+        }
+
+        QStringList chunkPaths;
+        QList<int> uploadedIndexes;
+        bool invalidChunk = false;
+        int abortedChunks = 0;
+        bool hangingChunkTimedOut = false;
+        QObject replyOwner;
+        fakeFolder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *outgoingData) -> QNetworkReply * {
+            const auto requestPath = getFilePathFromUrl(request.url());
+            if (operation != QNetworkAccessManager::PutOperation || request.rawHeader("OC-Chunked") != QByteArrayLiteral("1")) {
+                return nullptr;
+            }
+            chunkPaths.append(requestPath);
+            bool indexOk = false;
+            const int chunkIndex = requestPath.section(QLatin1Char('-'), -1).toInt(&indexOk);
+            if (!indexOk || chunkIndex < 0 || chunkIndex >= chunkCount || !outgoingData
+                || !requestPath.startsWith(path + u"-chunking-"_s)) {
+                invalidChunk = true;
+                return new FakeErrorReply(operation, request, &replyOwner, 400);
+            }
+            uploadedIndexes.append(chunkIndex);
+            if (!serverAssemblesChunks) {
+                if (parallelChunks && chunkIndex == 1) {
+                    // The first chunk returns its ETag while the second is still in flight.
+                    auto hangingRequest = request;
+                    hangingRequest.setTransferTimeout(0);
+                    auto *reply = new FakeHangingReply(operation, hangingRequest, &replyOwner);
+                    connect(reply, &QNetworkReply::finished, &replyOwner, [reply, &abortedChunks] {
+                        if (reply->error() == QNetworkReply::OperationCanceledError) {
+                            ++abortedChunks;
+                        }
+                    });
+                    QTimer::singleShot(5000, reply, [reply, &hangingChunkTimedOut] {
+                        if (!reply->isFinished()) {
+                            hangingChunkTimedOut = true;
+                            reply->abort();
+                        }
+                    });
+                    return reply;
+                }
+                // The default fake server stores the suffixed chunk as an ordinary
+                // file and returns a successful response with its own ETag.
+                return nullptr;
+            }
+
+            const auto bytes = outgoingData->readAll();
+            if (bytes != originalBytes.mid(chunkIndex * chunkSize, chunkSize)) {
+                invalidChunk = true;
+                return new FakeErrorReply(operation, request, &replyOwner, 400);
+            }
+            receivedChunks.insert(chunkIndex, bytes);
+            auto *reply = new FakePayloadReply(operation, request, QByteArray(), &replyOwner);
+            if (receivedChunks.size() == chunkCount) {
+                QByteArray assembled;
+                for (int index = 0; index < chunkCount; ++index) {
+                    assembled.append(receivedChunks.value(index));
+                }
+                auto targetRequest = request;
+                auto targetUrl = request.url();
+                const auto urlPath = targetUrl.path();
+                targetUrl.setPath(urlPath.left(urlPath.lastIndexOf(u"-chunking-"_s)));
+                targetRequest.setUrl(targetUrl);
+                const auto *remote = FakePutReply::perform(fakeFolder.remoteModifier(), targetRequest, assembled);
+                if (!remote) {
+                    invalidChunk = true;
+                    return reply;
+                }
+                reply->setRawHeader("ETag", remote->etag);
+                reply->setRawHeader("OC-ETag", remote->etag);
+                reply->setRawHeader("OC-FileID", remote->fileId);
+                reply->setRawHeader("X-OC-MTime", "accepted");
+            }
+            return reply;
+        });
+
+        ItemCompletedSpy completed(fakeFolder);
+        const auto success = fakeFolder.syncOnce();
+        fakeFolder.setServerOverride({});
+
+        QVERIFY(!invalidChunk);
+        QVERIFY(!hangingChunkTimedOut);
+        QVERIFY(!chunkPaths.isEmpty());
+
+        QFile localFile(fakeFolder.localPath() + path);
+        QVERIFY(localFile.open(QIODevice::ReadOnly));
+        QCOMPARE(localFile.readAll(), originalBytes);
+
+        auto remoteState = fakeFolder.currentRemoteState();
+        const auto *const remote = remoteState.find(path);
+        QVERIFY(itemDidComplete(completed, path));
+        const auto item = completed.findItem(path);
+        QVERIFY(item);
+        SyncJournalFileRecord record;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &record));
+
+        if (!serverAssemblesChunks) {
+            QCOMPARE(uploadedIndexes, parallelChunks ? (QList<int>{0, 1}) : QList<int>{0});
+            QCOMPARE(abortedChunks, parallelChunks ? 1 : 0);
+            QVERIFY(chunkPaths.constFirst().startsWith(path + u"-chunking-"_s));
+            const auto *const firstChunk = remoteState.find(chunkPaths.constFirst());
+            QVERIFY(firstChunk);
+            QCOMPARE(firstChunk->size, qint64(chunkSize));
+            QVERIFY(!remote);
+            QCOMPARE(item->_status, SyncFileItem::NormalError);
+            QCOMPARE(item->_errorString, u"The server acknowledged the upload before all chunks were sent."_s);
+            QVERIFY(!success);
+            QVERIFY(!record.isValid());
+        } else {
+            QCOMPARE(abortedChunks, 0);
+            QCOMPARE(uploadedIndexes, resume ? QList<int>{resumeChunk} : (QList<int>{0, 1, 2}));
+            if (resume) {
+                QCOMPARE(chunkPaths, QStringList{QStringLiteral("%1-chunking-1240-3-%2").arg(path).arg(resumeChunk)});
+            }
+            QVERIFY(remote);
+            QCOMPARE(remote->size, qint64(originalBytes.size()));
+            QCOMPARE(item->_status, SyncFileItem::Success);
+            QVERIFY(success);
+            QVERIFY(record.isValid());
+            QCOMPARE(record._fileSize, qint64(originalBytes.size()));
+            QCOMPARE(record._etag, remote->etag);
+        }
     }
 
     void testUploadWhileFileIsChanging()
