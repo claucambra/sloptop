@@ -85,13 +85,15 @@ bool SortedActivityListModel::lessThan(const QModelIndex &sourceLeft, const QMod
 
     // First compare by general activity type
     const auto leftType = leftActivity._type;
+    const auto rightType = rightActivity._type;
 
-    if (leftType == Activity::DummyFetchingActivityType) {
-        // The fetching activities dummy activity always goes at the top
-        return true;
-    } else if (leftType == Activity::DummyMoreActivitiesAvailableType) {
-        // Likewise the dummy "more activities available" activity always goes at the bottom
-        return false;
+    // Fetching entries always precede ordinary entries, and more-activities entries follow them.
+    // Equal sentinel types are equivalent, so both comparison directions return false.
+    if (leftType == Activity::DummyFetchingActivityType || rightType == Activity::DummyFetchingActivityType) {
+        return leftType == Activity::DummyFetchingActivityType && rightType != Activity::DummyFetchingActivityType;
+    }
+    if (leftType == Activity::DummyMoreActivitiesAvailableType || rightType == Activity::DummyMoreActivitiesAvailableType) {
+        return rightType == Activity::DummyMoreActivitiesAvailableType && leftType != Activity::DummyMoreActivitiesAvailableType;
     }
 
     const auto leftActivityVerbsSearchResult = searchForVerbsInLinks(leftActivity._links);
@@ -146,7 +148,7 @@ bool SortedActivityListModel::lessThan(const QModelIndex &sourceLeft, const QMod
     }
 
     // Let's go back to more broadly comparing by type
-    if (const auto rightType = rightActivity._type; leftType != rightType) {
+    if (leftType != rightType) {
         return leftType < rightType;
     }
 

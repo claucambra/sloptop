@@ -224,6 +224,106 @@ private Q_SLOTS:
         QCOMPARE(actualIds, expectedIds);
     }
 
+    void testSentinelComparison()
+    {
+        using OCC::Activity;
+        using OCC::ActivityListModel;
+        using OCC::SyncResult;
+
+        class ExposedSortedActivityListModel : public OCC::SortedActivityListModel
+        {
+        public:
+            using OCC::SortedActivityListModel::lessThan;
+        };
+
+        // Exercise the comparison directly. Do not attach this source model to the proxy:
+        // sorting with a broken comparator would violate the sorting algorithm's requirements.
+        QStandardItemModel sourceModel;
+        ExposedSortedActivityListModel comparator;
+        const auto appendActivity = [&sourceModel](const Activity &activity) {
+            auto *item = new QStandardItem;
+            item->setData(QVariant::fromValue(activity), ActivityListModel::ActivityRole);
+            sourceModel.appendRow(item);
+            return sourceModel.rowCount() - 1;
+        };
+
+        Activity fetching;
+        fetching._type = Activity::DummyFetchingActivityType;
+        fetching._id = -2;
+        const auto fetchingRow = appendActivity(fetching);
+        fetching._id = -3;
+        const auto otherFetchingRow = appendActivity(fetching);
+
+        Activity interactive;
+        interactive._type = Activity::NotificationType;
+        interactive._id = 1;
+        OCC::ActivityLink link;
+        link._verb = QByteArrayLiteral("POST");
+        interactive._links.append(link);
+        const auto interactiveRow = appendActivity(interactive);
+
+        Activity summary;
+        summary._type = Activity::SyncResultType;
+        summary._id = 2;
+        summary._syncResultStatus = SyncResult::Error;
+        const auto summaryRow = appendActivity(summary);
+
+        Activity ordinary;
+        ordinary._type = Activity::ActivityType;
+        ordinary._id = 3;
+        const auto ordinaryRow = appendActivity(ordinary);
+
+        Activity more;
+        more._type = Activity::DummyMoreActivitiesAvailableType;
+        more._id = -1;
+        const auto moreRow = appendActivity(more);
+        more._id = -4;
+        const auto otherMoreRow = appendActivity(more);
+
+        const auto fetchingIndex = sourceModel.index(fetchingRow, 0);
+        const auto otherFetchingIndex = sourceModel.index(otherFetchingRow, 0);
+        const auto interactiveIndex = sourceModel.index(interactiveRow, 0);
+        const auto summaryIndex = sourceModel.index(summaryRow, 0);
+        const auto ordinaryIndex = sourceModel.index(ordinaryRow, 0);
+        const auto moreIndex = sourceModel.index(moreRow, 0);
+        const auto otherMoreIndex = sourceModel.index(otherMoreRow, 0);
+
+        const QList<QModelIndex> fetchingEntries{fetchingIndex, otherFetchingIndex};
+        const QList<QModelIndex> ordinaryEntries{interactiveIndex, summaryIndex, ordinaryIndex};
+        const QList<QModelIndex> moreEntries{moreIndex, otherMoreIndex};
+        for (const auto &index : fetchingEntries + ordinaryEntries + moreEntries) {
+            QVERIFY(index.isValid());
+            QVERIFY(!comparator.lessThan(index, index));
+        }
+
+        for (const auto &left : fetchingEntries) {
+            for (const auto &right : fetchingEntries) {
+                QVERIFY(!comparator.lessThan(left, right));
+            }
+            for (const auto &right : ordinaryEntries + moreEntries) {
+                QVERIFY(comparator.lessThan(left, right));
+                QVERIFY(!comparator.lessThan(right, left));
+            }
+        }
+
+        for (const auto &left : moreEntries) {
+            for (const auto &right : moreEntries) {
+                QVERIFY(!comparator.lessThan(left, right));
+            }
+            for (const auto &right : ordinaryEntries) {
+                QVERIFY(!comparator.lessThan(left, right));
+                QVERIFY(comparator.lessThan(right, left));
+            }
+        }
+
+        QVERIFY(comparator.lessThan(interactiveIndex, summaryIndex));
+        QVERIFY(!comparator.lessThan(summaryIndex, interactiveIndex));
+        QVERIFY(comparator.lessThan(summaryIndex, ordinaryIndex));
+        QVERIFY(!comparator.lessThan(ordinaryIndex, summaryIndex));
+        QVERIFY(!comparator.lessThan({}, fetchingIndex));
+        QVERIFY(!comparator.lessThan(fetchingIndex, {}));
+    }
+
     void testSort()
     {
         const auto model = testingSortedALM();
