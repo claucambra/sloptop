@@ -10,6 +10,37 @@
 
 namespace
 {
+    enum class SyncFileItemSeverity {
+        None,
+        Warning,
+        Error,
+    };
+
+    // Match the severity used for the activity icons and account sync-issue indicator.
+    SyncFileItemSeverity syncFileItemSeverity(const OCC::SyncFileItem::Status status)
+    {
+        switch (status) {
+        case OCC::SyncFileItem::FatalError:
+        case OCC::SyncFileItem::NormalError:
+        case OCC::SyncFileItem::DetailError:
+        case OCC::SyncFileItem::BlacklistedError:
+            return SyncFileItemSeverity::Error;
+        case OCC::SyncFileItem::SoftError:
+        case OCC::SyncFileItem::Conflict:
+        case OCC::SyncFileItem::FileLocked:
+        case OCC::SyncFileItem::Restoration:
+        case OCC::SyncFileItem::FileNameInvalid:
+        case OCC::SyncFileItem::FileNameInvalidOnServer:
+        case OCC::SyncFileItem::FileNameClash:
+            return SyncFileItemSeverity::Warning;
+        case OCC::SyncFileItem::NoStatus:
+        case OCC::SyncFileItem::FileIgnored:
+        case OCC::SyncFileItem::Success:
+            return SyncFileItemSeverity::None;
+        }
+        return SyncFileItemSeverity::None;
+    }
+
     struct ActivityLinksSearchResult {
         bool hasPOST = false;
         bool hasREPLY = false;
@@ -108,14 +139,10 @@ bool SortedActivityListModel::lessThan(const QModelIndex &sourceLeft, const QMod
     // Then sync file item status errors
     const auto leftSyncFileItemStatus = leftActivity._syncFileItemStatus;
     const auto rightSyncFileItemStatus = rightActivity._syncFileItemStatus;
-    const bool leftIsErrorFileItemStatus = leftSyncFileItemStatus != SyncFileItem::NoStatus &&
-                                           leftSyncFileItemStatus != SyncFileItem::Success;
-
-    const bool rightIsErrorFileItemStatus = rightSyncFileItemStatus != SyncFileItem::NoStatus &&
-                                            rightSyncFileItemStatus != SyncFileItem::Success;
-
-    if (leftIsErrorFileItemStatus != rightIsErrorFileItemStatus) {
-        return leftIsErrorFileItemStatus;
+    const auto leftSeverity = syncFileItemSeverity(leftSyncFileItemStatus);
+    const auto rightSeverity = syncFileItemSeverity(rightSyncFileItemStatus);
+    if (leftSeverity != rightSeverity) {
+        return leftSeverity > rightSeverity;
     }
 
     // Let's go back to more broadly comparing by type

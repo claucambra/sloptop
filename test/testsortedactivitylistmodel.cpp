@@ -11,6 +11,7 @@
 #include <QAbstractItemModelTester>
 #include <QDesktopServices>
 #include <QSignalSpy>
+#include <QStandardItemModel>
 #include <QTest>
 
 using namespace ActivityListModelTestUtils;
@@ -135,6 +136,92 @@ private Q_SLOTS:
         addActivity(model, &TestingALM::addSyncFileItemToActivityList, testSyncFileItemActivity);
         addActivity(model, &TestingALM::addNotificationToActivityList, testNotificationActivity);
         addActivity(model, &TestingALM::addErrorToActivityList, testSyncResultErrorActivity, OCC::ActivityListModel::ErrorType::SyncError);
+    }
+
+    void testSortSyncFileItemSeverity()
+    {
+        using OCC::Activity;
+        using OCC::ActivityListModel;
+        using OCC::SyncFileItem;
+        using OCC::SyncResult;
+
+        QStandardItemModel sourceModel;
+        const auto appendActivity = [&sourceModel](const Activity &activity) {
+            auto *item = new QStandardItem;
+            item->setData(QVariant::fromValue(activity), ActivityListModel::ActivityRole);
+            sourceModel.appendRow(item);
+        };
+        const auto appendFileItem = [&appendActivity](const qint64 id, const SyncFileItem::Status status, const qint64 timestamp = 1000) {
+            Activity activity;
+            activity._type = Activity::SyncFileItemType;
+            activity._id = id;
+            activity._syncFileItemStatus = status;
+            activity._dateTime = QDateTime::fromSecsSinceEpoch(timestamp);
+            appendActivity(activity);
+        };
+
+        appendFileItem(13, SyncFileItem::FileIgnored);
+        appendFileItem(4, SyncFileItem::BlacklistedError);
+        appendFileItem(5, SyncFileItem::SoftError);
+        appendFileItem(14, SyncFileItem::Success);
+        appendFileItem(1, SyncFileItem::FatalError);
+        appendFileItem(7, SyncFileItem::FileLocked);
+        appendFileItem(3, SyncFileItem::DetailError);
+        appendFileItem(10, SyncFileItem::FileNameInvalidOnServer);
+        appendFileItem(2, SyncFileItem::NormalError);
+        appendFileItem(6, SyncFileItem::Conflict);
+        appendFileItem(11, SyncFileItem::FileNameClash);
+        appendFileItem(12, SyncFileItem::NoStatus);
+        appendFileItem(8, SyncFileItem::Restoration);
+        appendFileItem(9, SyncFileItem::FileNameInvalid);
+        appendFileItem(15, SyncFileItem::DetailError, 2000);
+
+        Activity summary;
+        summary._type = Activity::SyncResultType;
+        summary._id = 102;
+        summary._syncResultStatus = SyncResult::Error;
+        appendActivity(summary);
+
+        Activity security;
+        security._type = Activity::ActivityType;
+        security._id = 101;
+        security._fileAction = QStringLiteral("security");
+        appendActivity(security);
+
+        Activity interactive;
+        interactive._type = Activity::NotificationType;
+        interactive._id = 100;
+        OCC::ActivityLink link;
+        link._verb = QByteArrayLiteral("POST");
+        interactive._links.append(link);
+        appendActivity(interactive);
+
+        Activity notification;
+        notification._type = Activity::NotificationType;
+        notification._id = 103;
+        appendActivity(notification);
+
+        OCC::SortedActivityListModel sortedModel;
+        sortedModel.setSourceModel(&sourceModel);
+        QCOMPARE(sortedModel.rowCount(), sourceModel.rowCount());
+
+        QList<qint64> actualIds;
+        for (int row = 0; row < sortedModel.rowCount(); ++row) {
+            const auto value = sortedModel.index(row, 0).data(ActivityListModel::ActivityRole);
+            QVERIFY(value.canConvert<Activity>());
+            actualIds.append(value.value<Activity>()._id);
+        }
+
+        const QList<qint64> expectedIds{
+            // Existing interactive, security, and sync-result error priorities.
+            100, 101, 102,
+            // Errors, then warnings; enum order within each group, newer equal-status first.
+            1, 2, 15, 3, 4,
+            5, 6, 7, 8, 9, 10, 11,
+            // Existing type order for nonissues.
+            103, 12, 13, 14,
+        };
+        QCOMPARE(actualIds, expectedIds);
     }
 
     void testSort()
