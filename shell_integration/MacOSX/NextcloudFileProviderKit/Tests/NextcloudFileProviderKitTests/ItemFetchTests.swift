@@ -1503,6 +1503,77 @@ final class ItemFetchTests: NextcloudFileProviderKitTestCase {
         }
     }
 
+    func testDirectoryAndPackageFetchDoesNotOverwriteCaseOnlyMembers() async throws {
+        let keys: Set<URLResourceKey> = [.volumeSupportsCaseSensitiveNamesKey]
+        let values = try FileManager.default.temporaryDirectory.resourceValues(forKeys: keys)
+        guard let caseSensitive = values.volumeSupportsCaseSensitiveNames else {
+            throw XCTSkip("The temporary volume does not report whether names are case-sensitive.")
+        }
+        for package in [false, true] {
+            for caseOnlyNames in [false, true] {
+                try await assertDirectoryFetchPreservesDistinctMembers(
+                    package: package, caseOnlyNames: caseOnlyNames, caseSensitive: caseSensitive
+                )
+            }
+        }
+    }
+
+    private func assertDirectoryFetchPreservesDistinctMembers(
+        package: Bool, caseOnlyNames: Bool, caseSensitive: Bool
+    ) async throws {
+        let (item, remoteInterface, directory) = package ? makePackageFetchItem() : makeFetchItem(directory: true)
+        let first = directory.children[0]
+        let second = directory.children[1]
+        if caseOnlyNames {
+            second.name = first.name.uppercased()
+            second.remotePath = directory.remotePath + "/" + second.name
+        }
+        XCTAssertNotEqual(first.identifier, second.identifier)
+        XCTAssertNotEqual(first.name, second.name)
+        first.data = Data("first remote contents".utf8)
+        second.data = Data("second remote contents".utf8)
+        for child in directory.children {
+            var metadata = child.toItemMetadata(account: Self.account)
+            metadata.downloaded = false
+            Self.dbManager.addItemMetadata(metadata)
+        }
+        defer { removeDownloadedDirectory(remoteInterface: remoteInterface) }
+
+        let (url, fetched, error) = await item.fetchContents(dbManager: Self.dbManager)
+
+        if caseOnlyNames, !caseSensitive {
+            XCTAssertNotNil(error)
+            XCTAssertNil(url)
+            XCTAssertNil(fetched)
+            assertRejectedCaseOnlyDirectoryFetch(directory: directory, remoteInterface: remoteInterface)
+            return
+        }
+
+        XCTAssertNil(error)
+        XCTAssertEqual(fetched?.itemIdentifier, item.itemIdentifier)
+        let destination = try XCTUnwrap(url)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let names = try FileManager.default.contentsOfDirectory(atPath: destination.path)
+        XCTAssertEqual(Set(names), Set(directory.children.map(\.name)))
+        for child in directory.children {
+            XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent(child.name)), child.data)
+            XCTAssertEqual(Self.dbManager.itemMetadata(ocId: child.identifier)?.downloaded, true)
+        }
+    }
+
+    private func assertRejectedCaseOnlyDirectoryFetch(directory: MockRemoteItem, remoteInterface: MockRemoteInterface) {
+        if let failedDirectory = directoryDownloadDestination(remoteInterface: remoteInterface) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: failedDirectory.path))
+        }
+        let items = [directory] + directory.children
+        for item in items {
+            XCTAssertEqual(Self.dbManager.itemMetadata(ocId: item.identifier)?.deleted, false)
+            XCTAssertEqual(Self.dbManager.itemMetadata(ocId: item.identifier)?.downloaded, false)
+        }
+        let identifiers = Set(items.map { NSFileProviderItemIdentifier($0.identifier) })
+        XCTAssertTrue(Self.dbManager.pendingMaterializations.awaitingConfirmation(among: identifiers).isEmpty)
+    }
+
     func testDirectoryFetchRefreshesAliasTypeWhenChildVersionChanges() async throws {
         let (item, remoteInterface, directory) = makeFetchItem(directory: true)
         let changed = directory.children[0]
