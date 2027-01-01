@@ -1141,7 +1141,7 @@ void PropagateDownloadFile::contentChecksumComputed(const QByteArray &checksumTy
 
 void PropagateDownloadFile::localFileContentChecksumComputed(const QByteArray &checksumType, const QByteArray &checksum)
 {
-    if (_item->_checksumHeader == makeChecksumHeader(checksumType, checksum)) {
+    if (!_item->_checksumHeader.isEmpty() && _item->_checksumHeader == makeChecksumHeader(checksumType, checksum)) {
         if (!isEncrypted()) {
             _item->_size = _tmpFile.size();
         }
