@@ -20,6 +20,7 @@
 #include <QObject>
 #include <QThread>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QSysInfo>
 #include <QStandardPaths>
 #include <QCollator>
@@ -397,8 +398,9 @@ QString Utility::timeAgoInWords(const QDateTime &dt, const QDateTime &from)
         now = from;
     }
 
-    if (dt.daysTo(now) >= 1) {
-        return QObject::tr("%nd", "delay in days after an activity", dt.daysTo(now));
+    const auto days = dt.daysTo(now.toTimeZone(dt.timeZone()));
+    if (days >= 1) {
+        return QObject::tr("%nd", "delay in days after an activity", days);
     } else {
         qint64 secs = dt.secsTo(now);
         if (secs < 0) {
