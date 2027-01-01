@@ -461,6 +461,151 @@ private Q_SLOTS:
         _db.clearEtagStorageFilter();
     }
 
+    void testSelectiveSyncListReplacementPreservesPendingWritesOnFailure()
+    {
+        struct Probe {
+            int rejectedInserts = 0;
+            int commitAttempts = 0;
+        } probe;
+
+        SyncJournalDb journal(_tempDir.filePath(u"selective-sync-replacement.db"_s));
+        QVERIFY(journal.open());
+
+        const QStringList oldBlacklist{u"parent/excluded/"_s, u"unrelated/"_s};
+        const QStringList newBlacklist{u"unrelated/"_s, u"renamed/excluded/"_s};
+        const QStringList whitelist{u"keep-whitelisted/"_s};
+        journal.setSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, oldBlacklist);
+        journal.setSelectiveSyncList(SyncJournalDb::SelectiveSyncWhiteList, whitelist);
+
+        const auto sorted = [](QStringList paths) {
+            paths.sort();
+            return paths;
+        };
+        bool ok = false;
+        QCOMPARE(sorted(journal.getSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, &ok)), sorted(oldBlacklist));
+        QVERIFY(ok);
+        QCOMPARE(journal.getSelectiveSyncList(SyncJournalDb::SelectiveSyncWhiteList, &ok), whitelist);
+        QVERIFY(ok);
+
+        SyncJournalFileRecord excludedDirectory;
+        excludedDirectory._path = "parent/excluded"_ba;
+        excludedDirectory._modtime = QDateTime::currentSecsSinceEpoch();
+        excludedDirectory._type = ItemTypeDirectory;
+        excludedDirectory._etag = "excluded-etag"_ba;
+        excludedDirectory._fileId = "excluded-id"_ba;
+        QVERIFY(journal.setFileRecord(excludedDirectory));
+        journal.commit(u"fixture initial state"_s);
+
+        auto *const connection = journal._db.sqliteDb();
+        QVERIFY(connection);
+        QCOMPARE(sqlite3_create_function_v2(
+                     connection,
+                     "test_selective_sync_rejection",
+                     0,
+                     SQLITE_UTF8,
+                     &probe,
+                     [](sqlite3_context *context, int, sqlite3_value **) {
+                         ++static_cast<Probe *>(sqlite3_user_data(context))->rejectedInserts;
+                         sqlite3_result_null(context);
+                     },
+                     nullptr,
+                     nullptr,
+                     nullptr),
+                 SQLITE_OK);
+        QCOMPARE(sqlite3_exec(connection,
+                              "CREATE TEMP TRIGGER reject_selective_sync_replacement BEFORE INSERT ON selectivesync "
+                              "WHEN CAST(NEW.path AS TEXT) = 'renamed/excluded/' "
+                              "BEGIN SELECT test_selective_sync_rejection(); "
+                              "SELECT RAISE(ABORT, 'fixture rejects selective sync replacement'); END",
+                              nullptr,
+                              nullptr,
+                              nullptr),
+                 SQLITE_OK);
+        journal.commit(u"fixture trigger setup"_s);
+        QVERIFY(!sqlite3_get_autocommit(connection));
+
+        SyncJournalFileRecord pendingRecord;
+        pendingRecord._path = "pending"_ba;
+        pendingRecord._modtime = QDateTime::currentSecsSinceEpoch();
+        pendingRecord._type = ItemTypeFile;
+        pendingRecord._etag = "pending-etag"_ba;
+        pendingRecord._fileId = "pending-id"_ba;
+        pendingRecord._fileSize = 17;
+        QVERIFY(journal.setFileRecord(pendingRecord));
+        QVERIFY(!sqlite3_get_autocommit(connection));
+
+        sqlite3_commit_hook(
+            connection,
+            [](void *context) {
+                ++static_cast<Probe *>(context)->commitAttempts;
+                return 0;
+            },
+            &probe);
+        journal.setSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, newBlacklist);
+        bool blacklistRead = false;
+        bool whitelistRead = false;
+        const auto retainedBlacklist = journal.getSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, &blacklistRead);
+        const auto retainedWhitelist = journal.getSelectiveSyncList(SyncJournalDb::SelectiveSyncWhiteList, &whitelistRead);
+        SyncJournalFileRecord pendingAfterFailure;
+        SyncJournalFileRecord excludedAfterFailure;
+        const auto pendingRead = journal.getFileRecord(pendingRecord._path, &pendingAfterFailure);
+        const auto excludedRead = journal.getFileRecord(excludedDirectory._path, &excludedAfterFailure);
+        auto *const currentConnection = journal._db.sqliteDb();
+        if (currentConnection) {
+            sqlite3_commit_hook(currentConnection, nullptr, nullptr);
+        }
+
+        QCOMPARE(probe.rejectedInserts, 1);
+        QVERIFY(blacklistRead);
+        QCOMPARE(sorted(retainedBlacklist), sorted(oldBlacklist));
+        QVERIFY(whitelistRead);
+        QCOMPARE(retainedWhitelist, whitelist);
+        QCOMPARE(probe.commitAttempts, 0);
+        QCOMPARE(currentConnection, connection);
+        QVERIFY(!sqlite3_get_autocommit(connection));
+        QVERIFY(pendingRead);
+        QVERIFY(pendingAfterFailure.isValid());
+        QCOMPARE(pendingAfterFailure._etag, pendingRecord._etag);
+        QCOMPARE(pendingAfterFailure._fileSize, pendingRecord._fileSize);
+        QVERIFY(excludedRead);
+        QVERIFY(excludedAfterFailure.isValid());
+        QCOMPARE(excludedAfterFailure._etag, excludedDirectory._etag);
+
+        QCOMPARE(sqlite3_exec(connection, "DROP TRIGGER temp.reject_selective_sync_replacement", nullptr, nullptr, nullptr), SQLITE_OK);
+        QCOMPARE(sqlite3_create_function_v2(connection, "test_selective_sync_rejection", 0, SQLITE_UTF8, nullptr, nullptr, nullptr, nullptr, nullptr),
+                 SQLITE_OK);
+        journal.commit(u"fixture preserve pending transaction"_s, false);
+        QVERIFY(sqlite3_get_autocommit(connection));
+        journal.close();
+        QVERIFY(journal.open());
+
+        SyncJournalFileRecord persistedPendingRecord;
+        QVERIFY(journal.getFileRecord(pendingRecord._path, &persistedPendingRecord));
+        QVERIFY(persistedPendingRecord.isValid());
+        QCOMPARE(persistedPendingRecord._etag, pendingRecord._etag);
+        QCOMPARE(persistedPendingRecord._fileSize, pendingRecord._fileSize);
+        QCOMPARE(sorted(journal.getSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, &ok)), sorted(oldBlacklist));
+        QVERIFY(ok);
+        QCOMPARE(journal.getSelectiveSyncList(SyncJournalDb::SelectiveSyncWhiteList, &ok), whitelist);
+        QVERIFY(ok);
+
+        journal.setSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, newBlacklist);
+        journal.close();
+        QVERIFY(journal.open());
+        QCOMPARE(sorted(journal.getSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, &ok)), sorted(newBlacklist));
+        QVERIFY(ok);
+        QCOMPARE(journal.getSelectiveSyncList(SyncJournalDb::SelectiveSyncWhiteList, &ok), whitelist);
+        QVERIFY(ok);
+
+        journal.setSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, {});
+        journal.close();
+        QVERIFY(journal.open());
+        QVERIFY(journal.getSelectiveSyncList(SyncJournalDb::SelectiveSyncBlackList, &ok).isEmpty());
+        QVERIFY(ok);
+        QCOMPARE(journal.getSelectiveSyncList(SyncJournalDb::SelectiveSyncWhiteList, &ok), whitelist);
+        QVERIFY(ok);
+    }
+
     void testRecursiveDelete()
     {
         auto makeEntry = [&](const QByteArray &path) {
