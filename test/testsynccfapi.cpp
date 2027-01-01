@@ -15,6 +15,7 @@
 #include "owncloudpropagator.h"
 #include "syncengine.h"
 #include "vfs/cfapi/cfapiwrapper.h"
+#include "vfs/cfapi/vfs_cfapi.h"
 
 #include <QProcess>
 #include <QScopeGuard>
@@ -1580,6 +1581,102 @@ private Q_SLOTS:
         ItemCompletedSpy completeSpy(fakeFolder);
         QVERIFY(fakeFolder.syncOnce());
         QVERIFY(itemInstruction(completeSpy, "A", CSYNC_INSTRUCTION_NONE));
+    }
+
+    void testFinalizePlaceholderPopulation_data()
+    {
+        QTest::addColumn<bool>("createSuccessfulChild");
+        QTest::addColumn<int>("rejectedStatus");
+
+        QTest::newRow("all-created") << true << -1;
+        QTest::newRow("all-rejected") << false << static_cast<int>(VirtualItemCreationStatus::Error);
+        QTest::newRow("unknown-result") << false << static_cast<int>(VirtualItemCreationStatus::Unknown);
+        QTest::newRow("partial-creation") << true << static_cast<int>(VirtualItemCreationStatus::Error);
+    }
+
+    void testFinalizePlaceholderPopulation()
+    {
+        QFETCH(bool, createSuccessfulChild);
+        QFETCH(int, rejectedStatus);
+
+        FakeFolder folder{FileInfo{}};
+        const auto vfs = setupVfs(folder);
+        QVERIFY(vfs);
+        QCOMPARE(vfs->mode(), Vfs::WindowsCfApi);
+        folder.remoteModifier().mkdir("A");
+        const auto successfulPath = u"A/created.txt"_s;
+        const auto rejectedPath = u"A/rejected.txt"_s;
+        if (createSuccessfulChild) {
+            folder.remoteModifier().insert(successfulPath);
+        }
+        if (rejectedStatus >= 0) {
+            folder.remoteModifier().insert(rejectedPath);
+        }
+        QVERIFY(folder.syncOnce());
+
+        const auto directoryPath = folder.localPath() + u"A"_s;
+        const auto parentState = placeholderState(directoryPath);
+        QVERIFY(parentState != CF_PLACEHOLDER_STATE_INVALID);
+        QVERIFY(parentState & CF_PLACEHOLDER_STATE_PARTIALLY_ON_DISK);
+        const auto originalParent = dbRecord(folder, u"A"_s);
+        QVERIFY(originalParent.isValid());
+        QCOMPARE(originalParent._type, ItemTypeVirtualDirectory);
+        QVERIFY(!dbRecord(folder, successfulPath).isValid());
+        QVERIFY(!dbRecord(folder, rejectedPath).isValid());
+
+        QList<PlaceholderCreateInfo> entries;
+        const auto makeEntry = [&](const QString &path, const FileInfo &remote, VirtualItemCreationStatus status) {
+            PlaceholderCreateInfo entry;
+            entry.name = QFileInfo(path).fileName();
+            entry.stdWStringName = entry.name.toStdWString();
+            entry.fullPath = path;
+            entry.parsedProperties.name = entry.name;
+            entry.parsedProperties.fileId = remote.fileId;
+            entry.parsedProperties.etag = remote.etag;
+            entry.parsedProperties.size = remote.size;
+            entry.parsedProperties.modtime = remote.lastModified.toSecsSinceEpoch();
+            entry.creationStatus = status;
+            return entry;
+        };
+
+        if (createSuccessfulChild) {
+            const auto remote = folder.remoteModifier().find(successfulPath);
+            QVERIFY(remote);
+            const auto entry = makeEntry(successfulPath, *remote, VirtualItemCreationStatus::Success);
+            QVERIFY(cfapi::createPlaceholderInfo(folder.localPath() + successfulPath, entry.parsedProperties.modtime,
+                entry.parsedProperties.size, entry.parsedProperties.fileId));
+            const auto state = placeholderState(folder.localPath() + successfulPath);
+            QVERIFY(state != CF_PLACEHOLDER_STATE_INVALID);
+            QVERIFY(state & CF_PLACEHOLDER_STATE_PLACEHOLDER);
+            entries.append(entry);
+        }
+        if (rejectedStatus >= 0) {
+            const auto remote = folder.remoteModifier().find(rejectedPath);
+            QVERIFY(remote);
+            QCOMPARE(placeholderState(folder.localPath() + rejectedPath), CF_PLACEHOLDER_STATE_INVALID);
+            entries.append(makeEntry(rejectedPath, *remote, static_cast<VirtualItemCreationStatus>(rejectedStatus)));
+        }
+
+        // Inject the transfer's per-item results at the journal finalization boundary.
+        // An accepted child is a real fixture-owned CFAPI placeholder; rejected results
+        // are synthetic, so this test makes no assertions about kernel callback retries.
+        const auto cfapiVfs = static_cast<VfsCfApi *>(vfs.data());
+        const auto result = cfapiVfs->finalizeNewPlaceholders(entries, u"A"_s);
+
+        QVERIFY(!dbRecord(folder, rejectedPath).isValid());
+        if (createSuccessfulChild) {
+            const auto child = dbRecord(folder, successfulPath);
+            QVERIFY(child.isValid());
+            QCOMPARE(child._type, ItemTypeVirtualFile);
+            QCOMPARE(child._fileId, entries.first().parsedProperties.fileId);
+            QCOMPARE(child._etag, entries.first().parsedProperties.etag);
+        }
+        const auto parent = dbRecord(folder, u"A"_s);
+        QVERIFY(parent.isValid());
+        QCOMPARE(parent._fileId, originalParent._fileId);
+        QCOMPARE(parent._etag, originalParent._etag);
+        QCOMPARE(parent._type, rejectedStatus >= 0 ? ItemTypeVirtualDirectory : ItemTypeDirectory);
+        QCOMPARE(result, rejectedStatus >= 0 ? 0 : 1);
     }
 
     void testFolderPopulationFlags_data()

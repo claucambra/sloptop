@@ -569,6 +569,7 @@ int VfsCfApi::finalizeHydrationJob(const QString &requestId)
 int VfsCfApi::finalizeNewPlaceholders(const QList<PlaceholderCreateInfo> &newEntries, const QString &pathString)
 {
     const auto &journal = params().journal;
+    bool allCreated = true;
 
     for (const auto &entryInfo : newEntries) {
         if (entryInfo.creationStatus == VirtualItemCreationStatus::Error || entryInfo.creationStatus == VirtualItemCreationStatus::Unknown) {
@@ -576,6 +577,7 @@ int VfsCfApi::finalizeNewPlaceholders(const QList<PlaceholderCreateInfo> &newEnt
                                  << (entryInfo.creationStatus == VirtualItemCreationStatus::Error
                                          ? "Error"
                                          : (entryInfo.creationStatus == VirtualItemCreationStatus::Success ? "Success" : "Unknown"));
+            allCreated = false;
             continue;
         }
 
@@ -623,6 +625,10 @@ int VfsCfApi::finalizeNewPlaceholders(const QList<PlaceholderCreateInfo> &newEnt
             qCWarning(lcCfApi) << "failed: failed to update db record for" << pathString;
             return 0;
         }
+    }
+
+    if (!allCreated) {
+        return 0;
     }
 
     auto folderRecord = SyncJournalFileRecord{};
