@@ -2487,6 +2487,112 @@ private Q_SLOTS:
         QCOMPARE(retained._fileSize, original._fileSize);
     }
 
+    void testRemoteMtimeFilesystemFailureIsReported_data()
+    {
+        QTest::addColumn<bool>("moveBeforeUpdate");
+        QTest::newRow("file moved before metadata update") << true;
+        QTest::newRow("metadata update succeeds") << false;
+    }
+
+    void testRemoteMtimeFilesystemFailureIsReported()
+    {
+        QFETCH(bool, moveBeforeUpdate);
+        FakeFolder folder{FileInfo{}};
+        const auto path = u"A/report.txt"_s;
+        const QByteArray originalBytes(64, 'A');
+        folder.remoteModifier().mkdir(u"A"_s);
+        folder.remoteModifier().insert(path, originalBytes.size(), 'A');
+        QVERIFY(folder.syncOnce());
+
+        QTemporaryDir movedFileDirectory;
+        QVERIFY(movedFileDirectory.isValid());
+        const auto localPath = folder.localPath() + path;
+        const auto movedPath = movedFileDirectory.filePath(u"report.txt"_s);
+
+        SyncJournalFileRecord original;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &original));
+        QVERIFY(original.isValid());
+        QVERIFY(original._modtime > 120);
+        QVERIFY(!original._etag.isEmpty());
+        const auto originalDirectoryEtag = folder.remoteModifier().find(u"A"_s)->etag;
+        const auto newMtime = original._modtime - 120;
+        folder.remoteModifier().setModTime(path, Utility::qDateTimeFromTime_t(newMtime));
+        folder.remoteModifier().find(path)->etag = original._etag;
+        QVERIFY(folder.remoteModifier().find(u"A"_s)->etag != originalDirectoryEtag);
+        const auto remoteBefore = *folder.remoteModifier().find(path);
+
+        int targetTransfers = 0;
+        folder.setServerOverride([&](QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            if ((operation == QNetworkAccessManager::GetOperation || operation == QNetworkAccessManager::PutOperation)
+                && getFilePathFromUrl(request.url()) == path) {
+                ++targetTransfers;
+            }
+            return nullptr;
+        });
+
+        int metadataDiscoveries = 0;
+        const auto &engine = folder.syncEngine();
+        connect(&engine, &SyncEngine::itemDiscovered, this, [&](const SyncFileItemPtr &item) {
+            if (item->destination() != path) {
+                return;
+            }
+            QCOMPARE(item->_instruction, CSYNC_INSTRUCTION_UPDATE_METADATA);
+            QCOMPARE(item->_direction, SyncFileItem::Down);
+            ++metadataDiscoveries;
+            if (moveBeforeUpdate) {
+                // Discovery has already seen the file; move it before the metadata syscall.
+                QVERIFY(QFile::rename(localPath, movedPath));
+                QVERIFY(!QFileInfo::exists(localPath));
+            }
+        });
+        int itemCompletions = 0;
+        ErrorCategory completionCategory = ErrorCategory::NoError;
+        SyncFileItemPtr completedItem;
+        connect(&engine, &SyncEngine::itemCompleted, this, [&](const SyncFileItemPtr &item, ErrorCategory category) {
+            if (item->destination() == path) {
+                ++itemCompletions;
+                completionCategory = category;
+                completedItem = item;
+            }
+        });
+
+        const bool success = folder.syncOnce();
+        folder.setServerOverride({});
+        QCOMPARE(metadataDiscoveries, 1);
+        QCOMPARE(targetTransfers, 0);
+        QCOMPARE(itemCompletions, 1);
+        QVERIFY(completedItem);
+        QCOMPARE(completedItem->_direction, SyncFileItem::Down);
+        if (moveBeforeUpdate) {
+            QCOMPARE(completedItem->_instruction, CSYNC_INSTRUCTION_ERROR);
+            QCOMPARE(completedItem->_status, SyncFileItem::NormalError);
+            QCOMPARE(completionCategory, ErrorCategory::GenericError);
+            QCOMPARE(completedItem->_errorString, u"Could not update file metadata: %1"_s.arg(localPath));
+            QVERIFY(!QFileInfo::exists(localPath));
+        } else {
+            QCOMPARE(completedItem->_instruction, CSYNC_INSTRUCTION_UPDATE_METADATA);
+            QCOMPARE(completionCategory, ErrorCategory::NoError);
+            QCOMPARE(FileSystem::getModTime(localPath), newMtime);
+        }
+        QCOMPARE(success, !moveBeforeUpdate);
+
+        QFile preservedFile(moveBeforeUpdate ? movedPath : localPath);
+        QVERIFY(preservedFile.open(QIODevice::ReadOnly));
+        QCOMPARE(preservedFile.readAll(), originalBytes);
+        SyncJournalFileRecord retained;
+        QVERIFY(folder.syncJournal().getFileRecord(path, &retained));
+        QVERIFY(retained.isValid());
+        QCOMPARE(retained._modtime, moveBeforeUpdate ? original._modtime : newMtime);
+        QCOMPARE(retained._etag, original._etag);
+        QCOMPARE(retained._fileId, original._fileId);
+        QCOMPARE(retained._fileSize, original._fileSize);
+        const auto *remoteAfter = folder.remoteModifier().find(path);
+        QVERIFY(remoteAfter);
+        QCOMPARE(remoteAfter->fileId, remoteBefore.fileId);
+        QCOMPARE(remoteAfter->size, remoteBefore.size);
+        QCOMPARE(remoteAfter->contentChar, remoteBefore.contentChar);
+    }
+
     void testFolderRemovalWithCaseClash_data()
     {
         QTest::addColumn<bool>("moveToTrashEnabled");

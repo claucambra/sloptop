@@ -415,6 +415,8 @@ void OCC::SyncEngine::slotItemDiscovered(const OCC::SyncFileItemPtr &item)
                 }
             } else if (prev._modtime != item->_modtime) {
                 if (!FileSystem::setModTime(filePath, item->_modtime)) {
+                    item->_status = SyncFileItem::NormalError;
+                    _localMetadataUpdateFailed = true;
                     item->_instruction = CSYNC_INSTRUCTION_ERROR;
                     item->_errorString = tr("Could not update file metadata: %1").arg(filePath);
                     Q_EMIT itemCompleted(item, ErrorCategory::GenericError);
