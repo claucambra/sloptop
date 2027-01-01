@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QScopedPointer>
 
+#include "cfapiexport.h"
 #include "common/vfs.h"
 #include "common/plugin.h"
 
@@ -59,7 +60,7 @@ public:
 
     int finalizeHydrationJob(const QString &requestId);
 
-    int finalizeNewPlaceholders(const QList<OCC::PlaceholderCreateInfo> &newEntries,
+    NEXTCLOUD_CFAPI_EXPORT int finalizeNewPlaceholders(const QList<OCC::PlaceholderCreateInfo> &newEntries,
                                 const QString &pathString);
 
 public Q_SLOTS:
