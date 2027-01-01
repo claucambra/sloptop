@@ -2114,7 +2114,8 @@ private Q_SLOTS:
         int renamePlans = 0;
         connect(&folder.syncEngine(), &SyncEngine::aboutToPropagate, this, [&](const SyncFileItemVector &items) {
             for (const auto &item : items) {
-                if (item->_file != source) {
+                // Discovery can retain the canceled removal alongside the actual rename.
+                if (item->_file != source || item->_instruction == CSYNC_INSTRUCTION_NONE) {
                     continue;
                 }
                 QCOMPARE(item->destination(), target);
