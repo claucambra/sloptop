@@ -1557,6 +1557,74 @@ private Q_SLOTS:
         }
     }
 
+    void testUnloadFolderClearsDisabledFolderEntry()
+    {
+        QTemporaryDir configDir;
+        QTemporaryDir localRoot;
+        QVERIFY(configDir.isValid());
+        QVERIFY(localRoot.isValid());
+        const auto previousConfig = ConfigFile().configPath();
+        QVERIFY(ConfigFile::setConfDir(configDir.path()));
+        const auto restoreConfig = qScopeGuard([previousConfig] {
+            ConfigFile::setConfDir(previousConfig);
+        });
+
+        const auto account = Account::create();
+        account->setUrl(QUrl{u"https://unload-folder.invalid"_s});
+        account->setCredentials(new FakeCredentials{new FakeQNAM({})});
+        const AccountStatePtr accountState(new FakeAccountState(account));
+
+        FolderMan::resetInstance();
+        auto *const folderMan = FolderMan::instance();
+        folderMan->setSyncEnabled(false);
+        const auto resetFolderMan = qScopeGuard([folderMan] {
+            folderMan->_startScheduledSyncTimer.stop();
+            FolderMan::resetInstance();
+        });
+
+        const QDir root(localRoot.path());
+        QVERIFY(root.mkdir(u"departing"_s));
+        QVERIFY(root.mkdir(u"unrelated"_s));
+
+        auto departingDefinition = folderDefinition(root.filePath(u"departing"_s));
+        departingDefinition.paused = true;
+        auto unrelatedDefinition = folderDefinition(root.filePath(u"unrelated"_s));
+        unrelatedDefinition.paused = true;
+
+        auto *const departing = folderMan->addFolder(accountState.data(), departingDefinition);
+        auto *const unrelated = folderMan->addFolder(accountState.data(), unrelatedDefinition);
+        QVERIFY(departing);
+        QVERIFY(unrelated);
+        QVERIFY(departing->syncPaused());
+        QVERIFY(unrelated->syncPaused());
+        QVERIFY(folderMan->_disabledFolders.contains(departing));
+        QVERIFY(folderMan->_disabledFolders.contains(unrelated));
+        const auto departingAlias = departing->alias();
+        const auto unrelatedAlias = unrelated->alias();
+        QCOMPARE(folderMan->folder(departingAlias), departing);
+        QCOMPARE(folderMan->folder(unrelatedAlias), unrelated);
+
+        // Call the common unload helper directly, without wiping a journal, removing
+        // folder settings or favourites, or dispatching any sync.
+        folderMan->unloadFolder(departing);
+        const auto cleanupDeparting = qScopeGuard([folderMan, departing] {
+            // Keep teardown safe even when testing the old implementation.
+            folderMan->_disabledFolders.remove(departing);
+            delete departing;
+        });
+
+        // The departing object is still alive here, so no test relies on allocator
+        // address reuse or on comparing a pointer after its object has been deleted.
+        QVERIFY(!folderMan->_disabledFolders.contains(departing));
+        QVERIFY(folderMan->_disabledFolders.contains(unrelated));
+        QVERIFY(!folderMan->folder(departingAlias));
+        QCOMPARE(folderMan->folder(unrelatedAlias), unrelated);
+        QCOMPARE(folderMan->map().size(), 1);
+        QVERIFY(folderMan->scheduleQueue().isEmpty());
+        QVERIFY(!folderMan->currentSyncFolder());
+        QVERIFY(!unrelated->isSyncRunning());
+    }
+
     void testMacFileProviderModeEnabledConfig()
     {
         QTemporaryDir dir;
