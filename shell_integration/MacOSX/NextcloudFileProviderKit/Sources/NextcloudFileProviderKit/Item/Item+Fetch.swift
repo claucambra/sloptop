@@ -133,6 +133,13 @@ public extension Item {
                 let relativePath =
                     remotePath.replacingOccurrences(of: directoryRemotePath, with: "")
                 let childLocalPath = directoryLocalPath + relativePath
+                // The temporary directory is new, so an existing child path belongs to another listed item.
+                guard !FileManager.default.fileExists(atPath: childLocalPath) else {
+                    logger.error("Directory download contains conflicting local names.", [
+                        .name: metadata.fileName, .url: childLocalPath
+                    ])
+                    throw NSFileProviderError(.cannotSynchronize)
+                }
                 let childOperation = operation.childOperation(for: metadata.ocId)
 
                 guard let stagedMetadata = dbManager.beginDownload(
