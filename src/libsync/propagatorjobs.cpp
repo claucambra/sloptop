@@ -436,6 +436,12 @@ void PropagateLocalRename::start()
     const auto origExists = FileSystem::fileExists(originalFile);
     const auto existingExists = FileSystem::fileExists(existingFile);
     const auto targetExists = FileSystem::fileExists(targetFile);
+    if (!origExists && !existingExists && (!targetExists || _item->_file != _item->_renameTarget)) {
+        propagator()->_anotherSyncNeeded = true;
+        done(SyncFileItem::SoftError, tr("File has changed since discovery"), ErrorCategory::GenericError);
+        return;
+    }
+
     const auto fileAlreadyMoved = (!origExists || !existingExists) && targetExists;
     auto pinState = OCC::PinState::Unspecified;
     if (!fileAlreadyMoved) {

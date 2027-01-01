@@ -2064,6 +2064,128 @@ private Q_SLOTS:
         QVERIFY(!record.isValid());
     }
 
+    void testRemoteRenameAfterLocalFileMovedAgain_data()
+    {
+        QTest::addColumn<bool>("moveAfterDiscovery");
+        QTest::addColumn<bool>("moveToTarget");
+        QTest::newRow("normal rename") << false << false;
+        QTest::newRow("local file moved after discovery") << true << false;
+        QTest::newRow("local file moved to target after discovery") << true << true;
+    }
+
+    void testRemoteRenameAfterLocalFileMovedAgain()
+    {
+        QFETCH(bool, moveAfterDiscovery);
+        QFETCH(bool, moveToTarget);
+        FakeFolder folder{FileInfo::A12_B12_C12_S12()};
+        const auto source = u"A/a1"_s;
+        const auto target = u"A/renamed"_s;
+        const auto lateLocal = u"A/late-local"_s;
+        const auto lateDestination = moveToTarget ? target : lateLocal;
+        const auto localSource = folder.localPath() + source;
+        QFile localFile(localSource);
+        QVERIFY(localFile.open(QIODevice::ReadOnly));
+        const auto bytes = localFile.readAll();
+        QVERIFY(!bytes.isEmpty());
+        localFile.close();
+
+        SyncJournalFileRecord before;
+        QVERIFY(folder.syncJournal().getFileRecord(source, &before));
+        QVERIFY(before.isValid());
+
+        auto &remote = folder.remoteModifier();
+        remote.rename(source, target);
+        const auto *remoteFile = remote.find(target);
+        QVERIFY(remoteFile);
+        const auto remoteSize = remoteFile->size;
+        const auto remoteContent = remoteFile->contentChar;
+        const auto remoteId = remoteFile->fileId;
+
+        int remoteMutations = 0;
+        folder.setServerOverride([&](QNetworkAccessManager::Operation op, const QNetworkRequest &request, QIODevice *) -> QNetworkReply * {
+            const auto verb = request.attribute(QNetworkRequest::CustomVerbAttribute).toString();
+            if (op == QNetworkAccessManager::PutOperation || op == QNetworkAccessManager::DeleteOperation
+                || verb == u"MOVE"_s || verb == u"PUT"_s || verb == u"DELETE"_s || verb == u"MKCOL"_s) {
+                ++remoteMutations;
+            }
+            return nullptr;
+        });
+
+        int renamePlans = 0;
+        connect(&folder.syncEngine(), &SyncEngine::aboutToPropagate, this, [&](const SyncFileItemVector &items) {
+            for (const auto &item : items) {
+                // Discovery can retain the canceled removal alongside the actual rename.
+                if (item->_file != source || item->_instruction == CSYNC_INSTRUCTION_NONE) {
+                    continue;
+                }
+                QCOMPARE(item->destination(), target);
+                QCOMPARE(item->_instruction, CSYNC_INSTRUCTION_RENAME);
+                QCOMPARE(item->_direction, SyncFileItem::Down);
+                ++renamePlans;
+                QVERIFY(QFileInfo::exists(localSource));
+                QVERIFY(!QFileInfo::exists(folder.localPath() + target));
+                if (moveAfterDiscovery) {
+                    QVERIFY(!QFileInfo::exists(folder.localPath() + lateDestination));
+                    QVERIFY(QFile::rename(localSource, folder.localPath() + lateDestination));
+                }
+            }
+        });
+
+        int completions = 0;
+        ErrorCategory category = ErrorCategory::NoError;
+        SyncFileItemPtr result;
+        connect(&folder.syncEngine(), &SyncEngine::itemCompleted, this, [&](const SyncFileItemPtr &item, ErrorCategory errorCategory) {
+            if (item->destination() == target) {
+                ++completions;
+                result = item;
+                category = errorCategory;
+            }
+        });
+
+        QCOMPARE(folder.syncOnce(), !moveAfterDiscovery);
+        QCOMPARE(renamePlans, 1);
+        QCOMPARE(completions, 1);
+        QVERIFY(result);
+        QCOMPARE(result->_instruction, CSYNC_INSTRUCTION_RENAME);
+        QCOMPARE(result->_status, moveAfterDiscovery ? SyncFileItem::SoftError : SyncFileItem::Success);
+        if (moveAfterDiscovery) {
+            QCOMPARE(result->_errorString, QStringLiteral("File has changed since discovery"));
+            QCOMPARE(category, ErrorCategory::GenericError);
+            QCOMPARE(folder.syncEngine().isAnotherSyncNeeded(), ImmediateFollowUp);
+        }
+
+        SyncJournalFileRecord record;
+        QVERIFY(folder.syncJournal().getFileRecord(source, &record));
+        QCOMPARE(record.isValid(), moveAfterDiscovery);
+        if (moveAfterDiscovery) {
+            QCOMPARE(record._fileId, before._fileId);
+            QCOMPARE(record._fileSize, before._fileSize);
+            QCOMPARE(record._etag, before._etag);
+        }
+        QVERIFY(folder.syncJournal().getFileRecord(target, &record));
+        QCOMPARE(record.isValid(), !moveAfterDiscovery);
+        if (!moveAfterDiscovery) {
+            QCOMPARE(record._fileId, before._fileId);
+        }
+        QVERIFY(folder.syncJournal().getFileRecord(lateLocal, &record));
+        QVERIFY(!record.isValid());
+        QVERIFY(!QFileInfo::exists(localSource));
+        QCOMPARE(QFileInfo::exists(folder.localPath() + target), !moveAfterDiscovery || moveToTarget);
+        QCOMPARE(QFileInfo::exists(folder.localPath() + lateLocal), moveAfterDiscovery && !moveToTarget);
+        QFile preserved(folder.localPath() + (moveAfterDiscovery ? lateDestination : target));
+        QVERIFY(preserved.open(QIODevice::ReadOnly));
+        QCOMPARE(preserved.readAll(), bytes);
+
+        QCOMPARE(remoteMutations, 0);
+        QVERIFY(!remote.find(source));
+        QVERIFY(!remote.find(lateLocal));
+        remoteFile = remote.find(target);
+        QVERIFY(remoteFile);
+        QCOMPARE(remoteFile->size, remoteSize);
+        QCOMPARE(remoteFile->contentChar, remoteContent);
+        QCOMPARE(remoteFile->fileId, remoteId);
+    }
+
     void testRemoteMoveFailedInsufficientStorageLocalMoveRolledBack()
     {
         FakeFolder fakeFolder{FileInfo{}};
