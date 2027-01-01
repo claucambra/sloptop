@@ -182,6 +182,51 @@ private Q_SLOTS:
         QCOMPARE(s, QLatin1String("1min"));
     }
 
+    void testTimeAgoDifferentTimeZones_data()
+    {
+        QTest::addColumn<QString>("activityTime");
+        QTest::addColumn<QString>("currentTime");
+        QTest::addColumn<QString>("expected");
+
+        QTest::newRow("west of UTC, same local day")
+            << QStringLiteral("2026-12-31T17:37:05-07:00")
+            << QStringLiteral("2027-01-01T00:51:00Z")
+            << QStringLiteral("14min");
+        QTest::newRow("west of UTC, hours ago")
+            << QStringLiteral("2026-12-31T14:52:59-07:00")
+            << QStringLiteral("2027-01-01T00:51:00Z")
+            << QStringLiteral("2h");
+        QTest::newRow("east of UTC, same local day")
+            << QStringLiteral("2027-01-01T00:10:00+08:00")
+            << QStringLiteral("2026-12-31T16:20:00Z")
+            << QStringLiteral("10min");
+        QTest::newRow("east of UTC, previous local day")
+            << QStringLiteral("2026-12-31T23:55:00+08:00")
+            << QStringLiteral("2026-12-31T16:05:00Z")
+            << QStringLiteral("1d");
+        QTest::newRow("future activity west of UTC")
+            << QStringLiteral("2026-12-31T17:10:00-07:00")
+            << QStringLiteral("2027-01-01T00:05:00Z")
+            << QStringLiteral("in the future");
+        QTest::newRow("same timezone, previous calendar day")
+            << QStringLiteral("2026-12-31T23:55:00-07:00")
+            << QStringLiteral("2027-01-01T00:05:00-07:00")
+            << QStringLiteral("1d");
+    }
+
+    void testTimeAgoDifferentTimeZones()
+    {
+        QFETCH(QString, activityTime);
+        QFETCH(QString, currentTime);
+        QFETCH(QString, expected);
+
+        const auto activity = QDateTime::fromString(activityTime, Qt::ISODate);
+        const auto now = QDateTime::fromString(currentTime, Qt::ISODate);
+        QVERIFY(activity.isValid());
+        QVERIFY(now.isValid());
+        QCOMPARE(timeAgoInWords(activity, now), expected);
+    }
+
     void testFsCasePreserving()
     {
         QVERIFY(isMac() || isWindows() ? fsCasePreserving() : ! fsCasePreserving());
