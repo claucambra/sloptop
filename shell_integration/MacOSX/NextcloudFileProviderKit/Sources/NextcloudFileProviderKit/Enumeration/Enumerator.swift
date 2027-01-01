@@ -102,7 +102,16 @@ public final class Enumerator: NSObject, NSFileProviderEnumerator, Sendable {
             serverUrl = account.davFilesUrl
             enumeratedItemMetadata = nil
         } else {
-            enumeratedItemMetadata = dbManager.itemMetadata(enumeratedItemIdentifier)
+            let lookup: SendableItemMetadata?? = dbManager.read(
+                "Could not read enumerated item metadata.",
+                [.item: enumeratedItemIdentifier]
+            ) { database -> SendableItemMetadata? in
+                try dbManager.itemMetadata(ocId: enumeratedItemIdentifier.rawValue, in: database)?.metadata
+            }
+            guard let lookup else {
+                throw NSFileProviderError(.cannotSynchronize)
+            }
+            enumeratedItemMetadata = lookup
 
             guard let enumeratedItemMetadata, enumeratedItemMetadata.deleted == false else {
                 logger.error("Could not find item with identifier.", [.item: enumeratedItemIdentifier])

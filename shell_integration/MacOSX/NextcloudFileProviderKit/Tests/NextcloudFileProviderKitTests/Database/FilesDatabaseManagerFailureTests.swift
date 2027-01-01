@@ -1,9 +1,12 @@
 //  SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
 //  SPDX-License-Identifier: GPL-2.0-or-later
 
+@preconcurrency import FileProvider
 import Foundation
 @testable import NextcloudFileProviderKit
+import NextcloudFileProviderKitMocks
 import Testing
+@testable import TestInterface
 
 extension DatabaseTestSuites {
     ///
@@ -47,6 +50,50 @@ extension DatabaseTestSuites {
             #expect(manager.containsAnyItemMetadata(fileIds: ["1234"]))
             #expect(manager.containsAnyItemMetadata(fileIds: ["5678"]))
             #expect(manager.containsAnyItemMetadata(fileIds: []) == false)
+        }
+
+        @Test func enumeratorDistinguishesReadFailureFromMissingItem() throws {
+            let account = DatabaseTestSuites.account
+            let remote = MockRemoteInterface(account: account, rootItem: MockRemoteItem.rootItem(account: account))
+            var directory = DatabaseTestSuites.makeFile(ocId: "live-directory", fileName: "live-directory")
+            directory.directory = true
+            var deleted = DatabaseTestSuites.makeFile(ocId: "deleted-directory", fileName: "deleted-directory")
+            deleted.directory = true
+            deleted.deleted = true
+            try manager.insertForTesting(directory)
+            try manager.insertForTesting(deleted)
+            let storedDeleted = try #require(manager.itemMetadata(ocId: deleted.ocId))
+            #expect(storedDeleted.deleted)
+
+            func makeEnumerator(_ ocId: String) throws -> Enumerator {
+                try Enumerator(
+                    enumeratedItemIdentifier: NSFileProviderItemIdentifier(ocId),
+                    account: account,
+                    remoteInterface: remote,
+                    dbManager: manager,
+                    log: FileProviderLogMock()
+                )
+            }
+
+            func errorCode(for ocId: String) -> NSFileProviderError.Code? {
+                do {
+                    _ = try makeEnumerator(ocId)
+                    return nil
+                } catch {
+                    return (error as? NSFileProviderError)?.code
+                }
+            }
+
+            let enumerator = try makeEnumerator(directory.ocId)
+            #expect(enumerator.enumeratedItemMetadata?.ocId == directory.ocId)
+            #expect(enumerator.serverUrl == account.davFilesUrl + "/" + directory.fileName)
+            #expect(errorCode(for: "absent") == .noSuchItem)
+            #expect(errorCode(for: deleted.ocId) == .noSuchItem)
+
+            try manager.breakTableForTesting(ItemMetadataRecord.databaseTableName)
+
+            #expect(errorCode(for: directory.ocId) == .cannotSynchronize)
+            #expect(remote.readOperationCount == 0)
         }
 
         @Test func changeDeliveryReadsReportFailureAsNil() throws {
