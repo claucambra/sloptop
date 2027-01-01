@@ -1450,6 +1450,113 @@ private Q_SLOTS:
         QCOMPARE(observedStatus, SyncResult::Success);
     }
 
+    void testReadyQueueSurvivesOtherAccountReconnect()
+    {
+        QTemporaryDir configDir;
+        QTemporaryDir localRoot;
+        QVERIFY(configDir.isValid());
+        QVERIFY(localRoot.isValid());
+        const auto previousConfig = ConfigFile().configPath();
+        QVERIFY(ConfigFile::setConfDir(configDir.path()));
+        const auto restoreConfig = qScopeGuard([previousConfig] {
+            ConfigFile::setConfDir(previousConfig);
+        });
+
+        // Own both fake account states until after the folders have been destroyed.
+        // Neither account is registered with the application or backed by a real server.
+        const auto createFakeAccount = [](const QUrl &url) {
+            const auto account = Account::create();
+            account->setUrl(url);
+            account->setCredentials(new FakeCredentials{new FakeQNAM({})});
+            return AccountStatePtr(new FakeAccountState(account));
+        };
+        const auto firstAccountOwner = createFakeAccount(QUrl{u"https://first.invalid"_s});
+        const auto secondAccountOwner = createFakeAccount(QUrl{u"https://second.invalid"_s});
+        auto *const firstAccount = static_cast<FakeAccountState *>(firstAccountOwner.data());
+        auto *const secondAccount = static_cast<FakeAccountState *>(secondAccountOwner.data());
+
+        FolderMan::resetInstance();
+        auto *const folderMan = FolderMan::instance();
+        folderMan->setSyncEnabled(false);
+        const auto resetFolderMan = qScopeGuard([folderMan] {
+            folderMan->_startScheduledSyncTimer.stop();
+            FolderMan::resetInstance();
+        });
+
+        // The application normally establishes these connections when adding an account.
+        connect(firstAccount, &AccountState::stateChanged, folderMan, &FolderMan::slotAccountStateChanged);
+        connect(secondAccount, &AccountState::stateChanged, folderMan, &FolderMan::slotAccountStateChanged);
+
+        const QDir root(localRoot.path());
+        for (const auto &name : {u"first-ready"_s, u"first-paused"_s, u"second-first"_s, u"second-second"_s}) {
+            QVERIFY(root.mkdir(name));
+        }
+
+        auto pausedDefinition = folderDefinition(root.filePath(u"first-paused"_s));
+        pausedDefinition.paused = true;
+        auto *const firstReady = folderMan->addFolder(firstAccount, folderDefinition(root.filePath(u"first-ready"_s)));
+        auto *const firstPaused = folderMan->addFolder(firstAccount, pausedDefinition);
+        auto *const secondFirst = folderMan->addFolder(secondAccount, folderDefinition(root.filePath(u"second-first"_s)));
+        auto *const secondSecond = folderMan->addFolder(secondAccount, folderDefinition(root.filePath(u"second-second"_s)));
+        QVERIFY(firstReady);
+        QVERIFY(firstPaused);
+        QVERIFY(secondFirst);
+        QVERIFY(secondSecond);
+        QVERIFY(firstReady->canSync());
+        QVERIFY(firstPaused->syncPaused());
+        QVERIFY(!firstPaused->canSync());
+        QVERIFY(secondFirst->canSync());
+        QVERIFY(secondSecond->canSync());
+        QVERIFY(folderMan->scheduleQueue().isEmpty());
+
+        // Exercise ready-queue admission and the synchronous account-state handlers only.
+        // No event loop or sync dispatcher runs in this test.
+        folderMan->scheduleFolder(secondFirst);
+        folderMan->scheduleFolder(firstReady);
+        folderMan->scheduleFolder(firstPaused);
+        folderMan->scheduleFolder(secondSecond);
+        QQueue<Folder *> expectedQueue;
+        expectedQueue.enqueue(secondFirst);
+        expectedQueue.enqueue(firstReady);
+        expectedQueue.enqueue(secondSecond);
+        QCOMPARE(folderMan->scheduleQueue(), expectedQueue);
+
+        firstAccount->setStateForTesting(AccountState::Disconnected);
+        expectedQueue.removeAll(firstReady);
+        QCOMPARE(folderMan->scheduleQueue(), expectedQueue);
+        QVERIFY(!firstReady->canSync());
+        QVERIFY(secondFirst->canSync());
+        QVERIFY(secondSecond->canSync());
+
+        firstAccount->setStateForTesting(AccountState::Connected);
+        expectedQueue.enqueue(firstReady);
+        QCOMPARE(folderMan->scheduleQueue(), expectedQueue);
+        QVERIFY(firstReady->canSync());
+        QVERIFY(!firstPaused->canSync());
+
+        // A second disconnect/reconnect must not duplicate the restored folder or
+        // disturb the existing order of the other account's work.
+        firstAccount->setStateForTesting(AccountState::Disconnected);
+        expectedQueue.removeAll(firstReady);
+        QCOMPARE(folderMan->scheduleQueue(), expectedQueue);
+        firstAccount->setStateForTesting(AccountState::Connected);
+        expectedQueue.enqueue(firstReady);
+        QCOMPARE(folderMan->scheduleQueue(), expectedQueue);
+
+        firstPaused->setSyncPaused(false);
+        expectedQueue.enqueue(firstPaused);
+        QCOMPARE(folderMan->scheduleQueue(), expectedQueue);
+        QVERIFY(firstPaused->canSync());
+
+        // An additional ordinary request for the now-ready folder is coalesced.
+        folderMan->scheduleFolder(firstPaused);
+        QCOMPARE(folderMan->scheduleQueue(), expectedQueue);
+        QVERIFY(!folderMan->currentSyncFolder());
+        for (auto *folder : expectedQueue) {
+            QVERIFY(!folder->isSyncRunning());
+        }
+    }
+
     void testMacFileProviderModeEnabledConfig()
     {
         QTemporaryDir dir;
