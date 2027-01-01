@@ -1701,7 +1701,7 @@ void SyncEngine::slotUnscheduleFilesDelayedSync()
     }
 
     for (const auto &file : std::as_const(_discoveryPhase->_filesUnscheduleSync)) {
-        const auto fileSyncRunTimer = _filesScheduledForLaterSync.value(file);
+        const auto fileSyncRunTimer = _filesScheduledForLaterSync.take(file);
 
         if (fileSyncRunTimer) {
             fileSyncRunTimer->files.remove(file);

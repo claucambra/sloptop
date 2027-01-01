@@ -634,6 +634,57 @@ private Q_SLOTS:
         QVERIFY(!fileRecordUnlocked._lockstate._locked);
     }
 
+    void testSyncRelockedFileAfterEarlyUnlock()
+    {
+        FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12()};
+        const auto path = QStringLiteral("A/a1");
+        auto &remote = fakeFolder.remoteModifier();
+        auto &engine = fakeFolder.syncEngine();
+        QSignalSpy completed(&engine, &OCC::SyncEngine::finished);
+
+        const auto lockFile = [&](quint64 timeout) {
+            remote.modifyLockState(path,
+                                   FileModifier::LockState::FileLocked,
+                                   1,
+                                   QStringLiteral("Nextcloud Office"),
+                                   {},
+                                   QStringLiteral("richdocuments"),
+                                   QDateTime::currentSecsSinceEpoch(),
+                                   timeout);
+        };
+        const auto unlockFile = [&] {
+            remote.modifyLockState(path, FileModifier::LockState::FileUnlocked, {}, {}, {}, {}, {}, {});
+        };
+
+        // Schedule a refresh far in the future, then cancel it by discovering an early unlock.
+        lockFile(600);
+        QVERIFY(fakeFolder.syncOnce());
+        OCC::SyncJournalFileRecord record;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &record));
+        QVERIFY(record.isValid());
+        QVERIFY(record._lockstate._locked);
+
+        unlockFile();
+        QVERIFY(fakeFolder.syncOnce());
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &record));
+        QVERIFY(!record._lockstate._locked);
+
+        // A new, shorter lock must get its own scheduled refresh.
+        lockFile(4);
+        QVERIFY(fakeFolder.syncOnce());
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &record));
+        QVERIFY(record._lockstate._locked);
+        QCOMPARE(record._lockstate._lockTimeout, 4);
+
+        completed.clear();
+        unlockFile();
+        // Do not manually start a sync: only the newly scheduled refresh may discover the unlock.
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 12000);
+        QVERIFY(completed.first().first().toBool());
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &record));
+        QVERIFY(!record._lockstate._locked);
+    }
+
     void testSyncLockedFilesNoExpiredLockedFiles()
     {
         FakeFolder fakeFolder{ FileInfo::A12_B12_C12_S12() };
