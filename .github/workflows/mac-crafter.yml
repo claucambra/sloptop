@@ -8,13 +8,13 @@ on:
     branches: ["master"]
     paths:
       - "admin/osx/mac-crafter/**"
-      - ".github/workflows/mac-crafter-ci.yml"
+      - ".github/workflows/mac-crafter.yml"
   pull_request:
     branches: ["master"]
     types: [opened, reopened, synchronize, ready_for_review, closed]
     paths:
       - "admin/osx/mac-crafter/**"
-      - ".github/workflows/mac-crafter-ci.yml"
+      - ".github/workflows/mac-crafter.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
