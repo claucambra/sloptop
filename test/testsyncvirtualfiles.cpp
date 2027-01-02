@@ -376,12 +376,30 @@ private Q_SLOTS:
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
         cleanup();
 
+        const auto originalA1 = dbRecord(fakeFolder, "A/a1");
+        const auto originalA2 = dbRecord(fakeFolder, "A/a2");
+        for (const auto &record : {originalA1, originalA2}) {
+            QVERIFY(record.isValid());
+            QCOMPARE(record._type, ItemTypeFile);
+            QVERIFY(!record._fileId.isEmpty());
+        }
+
         // Existing files are propagated just fine in both directions
         fakeFolder.localModifier().appendByte("A/a1");
         fakeFolder.localModifier().insert("A/a3");
         fakeFolder.remoteModifier().appendByte("A/a2");
         QVERIFY(fakeFolder.syncOnce());
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
+        for (const auto &original : {originalA1, originalA2}) {
+            const auto record = dbRecord(fakeFolder, original.path());
+            QVERIFY(record.isValid());
+            QCOMPARE(record._type, ItemTypeFile);
+            QCOMPARE(record._fileId, original._fileId);
+
+            QFile file(fakeFolder.localPath() + original.path());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), QByteArray(5, 'W'));
+        }
         cleanup();
 
         // New files on the remote create virtual files
