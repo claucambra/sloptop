@@ -244,7 +244,12 @@ extension FileProviderExtension: NSFileProviderCustomAction {
                                 // asks the framework to evict strict-pinned content, so it cannot hit
                                 // -2008 NonEvictable (#9891). It also does not depend on `evictItem`
                                 // recursing into a directory (incl. the root pseudo-container) (#10085).
-                                for descendant in dbManager.evictableDescendantFileIdentifiers(directoryMetadata: item.metadata) {
+                                guard let descendants = dbManager.evictableDescendantFileIdentifiers(
+                                    directoryMetadata: item.metadata
+                                ) else {
+                                    throw NSFileProviderError(.cannotSynchronize)
+                                }
+                                for descendant in descendants {
                                     try await manager.evictItem(identifier: descendant)
                                 }
                             } else {

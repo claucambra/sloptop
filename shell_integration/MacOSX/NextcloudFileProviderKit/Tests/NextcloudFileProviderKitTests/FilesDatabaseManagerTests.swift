@@ -293,8 +293,33 @@ final class FilesDatabaseManagerTests: NextcloudFileProviderKitTestCase {
         }
 
         let folderMeta = try XCTUnwrap(Self.dbManager.directoryMetadata(ocId: "folder-1"))
-        let ids = Set(Self.dbManager.evictableDescendantFileIdentifiers(directoryMetadata: folderMeta).map(\.rawValue))
+        let identifiers = try XCTUnwrap(
+            Self.dbManager.evictableDescendantFileIdentifiers(directoryMetadata: folderMeta)
+        )
+        let ids = Set(identifiers.map(\.rawValue))
         XCTAssertEqual(ids, ["file-a", "deep-file"])
+    }
+
+    func testEvictableDescendantLookupDistinguishesFailureFromEmptyDirectory() throws {
+        let manager = DatabaseTestSuites.makeManager()
+        var folder = DatabaseTestSuites.makeFile(ocId: "folder", fileName: "folder")
+        folder.directory = true
+        try manager.insertForTesting(folder)
+        XCTAssertEqual(manager.evictableDescendantFileIdentifiers(directoryMetadata: folder), [])
+
+        var file = DatabaseTestSuites.makeFile(
+            ocId: "file",
+            fileName: "file.txt",
+            serverUrl: folder.remotePath()
+        )
+        file.downloaded = true
+        try manager.insertForTesting(file)
+        let identifiers = try XCTUnwrap(manager.evictableDescendantFileIdentifiers(directoryMetadata: folder))
+        XCTAssertEqual(identifiers.map(\.rawValue), ["file"])
+
+        try manager.breakTableForTesting(ItemMetadataRecord.databaseTableName)
+
+        XCTAssertNil(manager.evictableDescendantFileIdentifiers(directoryMetadata: folder))
     }
 
     func testAnyItemMetadatasForAccount() throws {
