@@ -137,6 +137,78 @@ private Q_SLOTS:
         QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
     }
 
+    void testCreatedFileReceivesRemoteContentUpdate()
+    {
+        FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12()};
+        const auto path = u"A/roundtrip.txt"_s;
+        const auto uploadedContents = QByteArray(16, 'A');
+        const auto updatedContents = QByteArray(16, 'B');
+        const auto uploadMtime = QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch() - 7200).toUTC();
+        const auto updateMtime = uploadMtime.addSecs(3600);
+
+        ItemCompletedSpy uploadSpy(fakeFolder);
+        fakeFolder.localModifier().insert(path, uploadedContents.size(), 'A');
+        fakeFolder.localModifier().setModTime(path, uploadMtime);
+        QVERIFY(fakeFolder.syncOnce());
+        QVERIFY(itemDidCompleteSuccessfully(uploadSpy, path));
+        QCOMPARE(uploadSpy.findItem(path)->_direction, SyncFileItem::Up);
+
+        const auto *uploadedRemote = fakeFolder.remoteModifier().find(path);
+        QVERIFY(uploadedRemote);
+        const auto fileId = uploadedRemote->fileId;
+        const auto uploadedEtag = uploadedRemote->etag;
+        QVERIFY(!fileId.isEmpty());
+        QVERIFY(!uploadedEtag.isEmpty());
+        QCOMPARE(uploadedRemote->size, qint64(uploadedContents.size()));
+        QCOMPARE(uploadedRemote->contentChar, 'A');
+
+        SyncJournalFileRecord uploadedRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &uploadedRecord));
+        QVERIFY(uploadedRecord.isValid());
+        QCOMPARE(uploadedRecord._fileId, fileId);
+        QCOMPARE(uploadedRecord._etag, uploadedEtag);
+        QCOMPARE(uploadedRecord._fileSize, qint64(uploadedContents.size()));
+        {
+            QFile file(fakeFolder.localPath() + path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), uploadedContents);
+        }
+        QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
+
+        fakeFolder.remoteModifier().setContents(path, 'B');
+        fakeFolder.remoteModifier().setModTime(path, updateMtime);
+        const auto *updatedRemote = fakeFolder.remoteModifier().find(path);
+        QVERIFY(updatedRemote);
+        QCOMPARE(updatedRemote->fileId, fileId);
+        const auto updatedEtag = updatedRemote->etag;
+        QVERIFY(!updatedEtag.isEmpty());
+        QVERIFY(updatedEtag != uploadedEtag);
+
+        ItemCompletedSpy downloadSpy(fakeFolder);
+        QVERIFY(fakeFolder.syncOnce());
+        QVERIFY(itemDidCompleteSuccessfully(downloadSpy, path));
+        QCOMPARE(downloadSpy.findItem(path)->_direction, SyncFileItem::Down);
+
+        SyncJournalFileRecord downloadedRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(path, &downloadedRecord));
+        QVERIFY(downloadedRecord.isValid());
+        QCOMPARE(downloadedRecord._fileId, fileId);
+        QCOMPARE(downloadedRecord._etag, updatedEtag);
+        QCOMPARE(downloadedRecord._fileSize, qint64(updatedContents.size()));
+        {
+            QFile file(fakeFolder.localPath() + path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), updatedContents);
+        }
+        const auto *downloadedRemote = fakeFolder.remoteModifier().find(path);
+        QVERIFY(downloadedRemote);
+        QCOMPARE(downloadedRemote->fileId, fileId);
+        QCOMPARE(downloadedRemote->etag, updatedEtag);
+        QCOMPARE(downloadedRemote->size, qint64(updatedContents.size()));
+        QCOMPARE(downloadedRemote->contentChar, 'B');
+        QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
+    }
+
     void testSyncWithoutChangesDoesNotWriteJournal()
     {
         FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12()};
