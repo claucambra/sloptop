@@ -17,10 +17,13 @@ struct FileProviderExtensionReportingTests {
     let manager = DatabaseTestSuites.makeManager()
     let remoteInterface = MockRemoteInterface(account: DatabaseTestSuites.account)
 
-    private func makeItem(_ metadata: SendableItemMetadata) -> Item {
+    private func makeItem(
+        _ metadata: SendableItemMetadata,
+        parent: NSFileProviderItemIdentifier = .rootContainer
+    ) -> Item {
         Item(
             metadata: metadata,
-            parentItemIdentifier: .rootContainer,
+            parentItemIdentifier: parent,
             account: DatabaseTestSuites.account,
             remoteInterface: remoteInterface,
             dbManager: manager,
@@ -34,6 +37,42 @@ struct FileProviderExtensionReportingTests {
         let row = DatabaseTestSuites.makeFile(ocId: "created", fileName: "created.txt")
         manager.addItemMetadata(row)
         return row
+    }
+
+    @Test(arguments: [
+        (NSFileProviderCreateItemOptions(), NSFileProviderError.Code.excludedFromSync),
+        (.mayAlreadyExist, .cannotSynchronize),
+        (.deletionConflicted, .cannotSynchronize)
+    ])
+    func onlyNewItemsCreatedInTrashAreExcluded(
+        options: NSFileProviderCreateItemOptions,
+        expected: NSFileProviderError.Code
+    ) async throws {
+        let domain = NSFileProviderDomain(identifier: .init(UUID().uuidString), displayName: "Trash test")
+        let provider = FileProviderExtension(domain: domain, ncKit: .shared)
+        defer { provider.invalidate() }
+        provider.ncAccount = DatabaseTestSuites.account
+        provider.dbManager = manager
+        provider.ignoredFiles = IgnoredFilesMatcher(ignoreList: [], log: FileProviderLogMock())
+        let metadata = DatabaseTestSuites.makeFile(ocId: "local", fileName: "backup.bak")
+        let item = makeItem(metadata, parent: .trashContainer)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let contents = Data("Local backup".utf8)
+        try contents.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let error = await withCheckedContinuation { continuation in
+            _ = provider.createItem(
+                basedOn: item, fields: [.contents, .filename, .parentItemIdentifier],
+                contents: url, options: options, request: NSFileProviderRequest()
+            ) { _, _, _, error in
+                continuation.resume(returning: error)
+            }
+        }
+
+        #expect((error as? NSFileProviderError)?.code == expected)
+        #expect(manager.itemMetadata(ocId: metadata.ocId) == nil)
+        #expect(try Data(contentsOf: url) == contents)
     }
 
     @Test func aSuccessfulReplyIsMarked() {
