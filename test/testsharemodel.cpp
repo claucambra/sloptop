@@ -158,7 +158,9 @@ private Q_SLOTS:
         // Test fetching the shares of a file that does not exist
         model.setAccountState(helper.accountState.data());
         model.setLocalPath(helper.fakeFolder.localPath() + "wrong-filename-oops.md");
-        QVERIFY(serverError.wait(3000));
+        // The property lookup and share requests report errors independently.
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !serverError.isEmpty() && model.hasInitialShareFetchCompleted() && !model.fetchOngoing(), 3000);
         QCOMPARE(model.hasInitialShareFetchCompleted(), true);
         QCOMPARE(model.rowCount(), 0); // Make sure no placeholder nor internal link share
     }
