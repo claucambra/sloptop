@@ -9,6 +9,9 @@
  */
 
 #include <QtTest>
+#include <QBuffer>
+#include <memory>
+#include <propagatedownload.h>
 #include <QScopeGuard>
 #include <algorithm>
 #include "syncenginetestutils.h"
@@ -138,11 +141,139 @@ bool syncFinishesInTime(FakeFolder &fakeFolder)
     return !timedOut;
 }
 
+class DownloadBufferPolicyReply : public FakeReply
+{
+public:
+    explicit DownloadBufferPolicyReply(QObject *parent)
+        : FakeReply(parent)
+    {
+        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+    }
+
+    void publishHeaders(int status, qint64 size)
+    {
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+        setHeader(QNetworkRequest::ContentLengthHeader, size);
+        setRawHeader("ETag", "\"fixture-etag\"");
+        Q_EMIT metaDataChanged();
+    }
+
+    void publishPayload(qint64 size)
+    {
+        _remaining = size;
+        Q_EMIT readyRead();
+    }
+
+    void finish()
+    {
+        setFinished(true);
+        Q_EMIT finished();
+    }
+
+    void abort() override
+    {
+        setError(QNetworkReply::OperationCanceledError, QStringLiteral("Cancelled"));
+    }
+
+    qint64 bytesAvailable() const override
+    {
+        return _remaining + QIODevice::bytesAvailable();
+    }
+
+protected:
+    qint64 readData(char *data, qint64 maxlen) override
+    {
+        const auto count = qMin(_remaining, maxlen);
+        std::fill_n(data, count, 'D');
+        _remaining -= count;
+        return count;
+    }
+
+private:
+    qint64 _remaining = 0;
+};
+
 class TestDownload : public QObject
 {
     Q_OBJECT
 
 private Q_SLOTS:
+    void testGetFileReadBufferFollowsBandwidthPolicy()
+    {
+        FakeFolder folder{FileInfo{}};
+        QBuffer destination;
+        QVERIFY(destination.open(QIODevice::WriteOnly));
+        const std::unique_ptr<GETFileJob> job(new GETFileJob(folder.account(), QStringLiteral("file"), &destination, {}, {}, 0));
+        QSignalSpy finished(job.get(), &GETFileJob::finishedSignal);
+        const auto reply = new DownloadBufferPolicyReply(job.get());
+        job->setReply(reply);
+        job->newReplyHook(reply);
+
+        QCOMPARE(reply->readBufferSize(), qint64(64 * 1024));
+        job->setBandwidthLimited(true);
+        QCOMPARE(reply->readBufferSize(), qint64(16 * 1024));
+        job->setBandwidthLimited(false);
+        QCOMPARE(reply->readBufferSize(), qint64(64 * 1024));
+        job->setChoked(true);
+        QCOMPARE(reply->readBufferSize(), qint64(16 * 1024));
+        job->setChoked(false);
+        QCOMPARE(reply->readBufferSize(), qint64(64 * 1024));
+
+        constexpr qint64 payloadSize = 20 * 1024;
+        reply->publishHeaders(200, payloadSize);
+        QCOMPARE(reply->readBufferSize(), qint64(64 * 1024));
+        job->setBandwidthLimited(true);
+        QCOMPARE(reply->readBufferSize(), qint64(16 * 1024));
+        job->giveBandwidthQuota(4096);
+        reply->publishPayload(payloadSize);
+        QCOMPARE(destination.size(), qint64(4096));
+        job->setChoked(true);
+        job->giveBandwidthQuota(2048);
+        QVERIFY(QMetaObject::invokeMethod(job.get(), "slotReadyRead", Qt::DirectConnection));
+        QCOMPARE(destination.size(), qint64(4096));
+        job->setChoked(false);
+        QVERIFY(QMetaObject::invokeMethod(job.get(), "slotReadyRead", Qt::DirectConnection));
+        QCOMPARE(destination.size(), qint64(6144));
+
+        // Finishing with buffered data and no quota must not complete early.
+        reply->finish();
+        QCOMPARE(finished.count(), 0);
+        job->setBandwidthLimited(false);
+        QCOMPARE(reply->readBufferSize(), qint64(64 * 1024));
+        QVERIFY(QMetaObject::invokeMethod(job.get(), "slotReadyRead", Qt::DirectConnection));
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(destination.data(), QByteArray(payloadSize, 'D'));
+    }
+
+    void testGetFileReadBufferPreservesErrorAndReplacementPolicy()
+    {
+        FakeFolder folder{FileInfo{}};
+        QBuffer destination;
+        QVERIFY(destination.open(QIODevice::WriteOnly));
+        GETFileJob job(folder.account(), QStringLiteral("file"), &destination, {}, {}, 0);
+        const auto errorReply = new DownloadBufferPolicyReply(&job);
+        job.setReply(errorReply);
+        job.newReplyHook(errorReply);
+        errorReply->publishHeaders(503, 1);
+        QCOMPARE(errorReply->readBufferSize(), qint64(0));
+        job.setBandwidthLimited(true);
+        QCOMPARE(errorReply->readBufferSize(), qint64(0));
+        errorReply->publishPayload(1);
+        QVERIFY(destination.data().isEmpty());
+
+        // A fresh reply uses the current policy, not the preceding error's limit.
+        const auto nextReply = new DownloadBufferPolicyReply(&job);
+        job.setReply(nextReply);
+        job.newReplyHook(nextReply);
+        QCOMPARE(nextReply->readBufferSize(), qint64(16 * 1024));
+        nextReply->publishHeaders(200, 1);
+        QCOMPARE(nextReply->readBufferSize(), qint64(16 * 1024));
+        job.setBandwidthLimited(false);
+        QCOMPARE(nextReply->readBufferSize(), qint64(64 * 1024));
+        nextReply->publishPayload(1);
+        QCOMPARE(destination.data(), QByteArray("D"));
+    }
+
     void initTestCase()
     {
         OCC::Logger::instance()->setLogFlush(true);
