@@ -127,6 +127,7 @@ void FolderMan::unloadFolder(Folder *f)
         return;
     }
 
+    _disabledFolders.remove(f);
     cancelDelayedFolderSchedule(f);
     _socketApi->slotUnregisterPath(f->alias());
 
