@@ -610,7 +610,13 @@ public extension Item {
             return (nil, NSError.fileProviderErrorForNonExistentItem(withIdentifier: itemIdentifier))
         }
 
-        let newParentItemIdentifier = itemTarget.parentItemIdentifier
+        // The system can return an older snapshot for fields it did not request to change.
+        let preserveUnchangedLocation = !modifiedItem.metadata.isTrashed
+            && (modifiedItem.isUploaded || !modifiedItem.metadata.etag.isEmpty)
+        let newParentItemIdentifier = preserveUnchangedLocation && !changedFields.contains(.parentItemIdentifier)
+            ? modifiedItem.parentItemIdentifier : itemTarget.parentItemIdentifier
+        let destinationFilename = preserveUnchangedLocation && !changedFields.contains(.filename)
+            ? modifiedItem.filename : itemTarget.filename
         let isFolder = modifiedItem.contentType.conforms(to: .directory)
         // Bundles/packages were short-circuited at the top of this function, so anything that
         // makes it this far as a folder is a regular directory.
@@ -643,7 +649,7 @@ public extension Item {
             newParentItemRemoteUrl = parentItemMetadata.serverUrl + "/" + parentItemMetadata.fileName
         }
 
-        let newServerUrlFileName = newParentItemRemoteUrl + "/" + itemTarget.filename
+        let newServerUrlFileName = newParentItemRemoteUrl + "/" + destinationFilename
         let destinationRelativePath = account.filesRootRelativePath(for: newServerUrlFileName)
         let destinationIsExcluded = destinationRelativePath.map { ignoredFiles?.isExcluded($0) ?? false } ?? false
 
@@ -827,12 +833,12 @@ public extension Item {
 
             // Maybe during the untrashing the item's intended modifications were complete.
             // If not the case, or the item modification does not involve untrashing, move/rename.
-            if (changedFields.contains(.filename) && modifiedItem.filename != itemTarget.filename) ||
+            if (changedFields.contains(.filename) && modifiedItem.filename != destinationFilename) ||
                 (changedFields.contains(.parentItemIdentifier) &&
-                    modifiedItem.parentItemIdentifier != itemTarget.parentItemIdentifier)
+                    modifiedItem.parentItemIdentifier != newParentItemIdentifier)
             {
                 let (renameModifiedItem, renameError) = await modifiedItem.move(
-                    newFileName: itemTarget.filename,
+                    newFileName: destinationFilename,
                     newParentItemIdentifier: newParentItemIdentifier,
                     newParentItemRemotePath: newParentItemRemoteUrl,
                     domain: domain,

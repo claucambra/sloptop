@@ -1206,6 +1206,148 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         }
     }
 
+    func testParentOnlyMovePreservesServerRenamedFilename() async throws {
+        try await assertOrdinaryLocationChange(movesParent: true, staleTarget: true)
+    }
+
+    func testParentOnlyMoveWithCurrentFilename() async throws {
+        try await assertOrdinaryLocationChange(movesParent: true, staleTarget: false)
+    }
+
+    func testFilenameOnlyRenamePreservesServerMovedParent() async throws {
+        try await assertOrdinaryLocationChange(movesParent: false, staleTarget: true)
+    }
+
+    func testFilenameOnlyRenameWithCurrentParent() async throws {
+        try await assertOrdinaryLocationChange(movesParent: false, staleTarget: false)
+    }
+
+    private struct OrdinaryLocationChangeFixture {
+        let original: Item
+        let current: Item
+        let remote: MockRemoteInterface
+    }
+
+    private func makeOrdinaryLocationChangeFixture(movesParent: Bool) async throws -> OrdinaryLocationChangeFixture {
+        let account = Self.account
+        let manager = Self.dbManager
+        let remote = MockRemoteInterface(account: account, rootItem: rootItem)
+        let independentRemote = MockRemoteInterface(account: account, rootItem: rootItem)
+        var metadata = remoteItem.toItemMetadata(account: account)
+        metadata.status = Status.normal.rawValue
+        metadata.uploaded = true
+        metadata.downloaded = true
+        manager.addItemMetadata(metadata)
+        manager.addItemMetadata(remoteFolder.toItemMetadata(account: account))
+        let original = Item(
+            metadata: metadata, parentItemIdentifier: .rootContainer,
+            account: account, remoteInterface: remote, dbManager: manager
+        )
+        let observedPath = movesParent
+            ? account.davFilesUrl + "/server-renamed.txt"
+            : remoteFolder.remotePath + "/" + metadata.fileName
+        let firstMove = await independentRemote.move(
+            remotePathSource: metadata.remotePath(), remotePathDestination: observedPath, account: account
+        )
+        guard firstMove.error == .success, remoteItem.remotePath == observedPath else {
+            XCTFail("The independent server move must precede the modification.")
+            throw CocoaError(.fileReadUnknown)
+        }
+        let read = await Enumerator.readServerUrl(
+            observedPath, account: account, remoteInterface: independentRemote, dbManager: manager,
+            depth: .target, log: FileProviderLogMock()
+        )
+        let stored = try XCTUnwrap(manager.itemMetadata(ocId: metadata.ocId))
+        guard read.error == nil, read.metadatas?.first?.ocId == metadata.ocId,
+              stored.remotePath() == observedPath, !stored.deleted, !stored.isTrashed,
+              stored.status == Status.normal.rawValue, stored.uploaded || !stored.etag.isEmpty
+        else {
+            XCTFail("The independent target read must commit the current ordinary item.")
+            throw CocoaError(.fileReadUnknown)
+        }
+        let parent: NSFileProviderItemIdentifier = movesParent ? .rootContainer : .init(remoteFolder.identifier)
+        let current = Item(
+            metadata: stored, parentItemIdentifier: parent,
+            account: account, remoteInterface: remote, dbManager: manager
+        )
+        return OrdinaryLocationChangeFixture(original: original, current: current, remote: remote)
+    }
+
+    private func assertOrdinaryLocationChange(movesParent: Bool, staleTarget: Bool) async throws {
+        let originalBytes = try XCTUnwrap(remoteItem.data)
+        let fixture = try await makeOrdinaryLocationChangeFixture(movesParent: movesParent)
+        let account = Self.account
+        let manager = Self.dbManager
+        let parentID = NSFileProviderItemIdentifier(remoteFolder.identifier)
+        let expectedName = movesParent ? fixture.current.filename : "requested-rename.txt"
+        let targetName = movesParent && staleTarget ? fixture.original.filename : expectedName
+        let targetParent: NSFileProviderItemIdentifier = !movesParent && staleTarget ? .rootContainer : parentID
+        var targetMetadata = staleTarget ? fixture.original.metadata : fixture.current.metadata
+        targetMetadata.fileName = targetName
+        targetMetadata.fileNameView = targetName
+        targetMetadata.serverUrl = targetParent == .rootContainer ? account.davFilesUrl : remoteFolder.remotePath
+        let target = Item(
+            metadata: targetMetadata, parentItemIdentifier: targetParent,
+            account: account, remoteInterface: fixture.remote, dbManager: manager
+        )
+        let (moved, error) = await fixture.current.modify(
+            itemTarget: target,
+            baseVersion: staleTarget ? fixture.original.itemVersion : fixture.current.itemVersion,
+            changedFields: movesParent ? [.parentItemIdentifier] : [.filename],
+            contents: nil, dbManager: manager
+        )
+
+        XCTAssertNil(error)
+        let returned = try XCTUnwrap(moved)
+        let expectedPath = remoteFolder.remotePath + "/" + expectedName
+        XCTAssertEqual(returned.itemIdentifier, fixture.current.itemIdentifier)
+        XCTAssertEqual(returned.parentItemIdentifier, parentID)
+        XCTAssertEqual(returned.metadata.remotePath(), expectedPath)
+        let stored = try XCTUnwrap(manager.itemMetadata(ocId: fixture.current.itemIdentifier.rawValue))
+        XCTAssertEqual(stored.remotePath(), expectedPath)
+        XCTAssertEqual(fixture.remote.lastMoveRemotePathSource, fixture.current.metadata.remotePath())
+        XCTAssertEqual(remoteItem.remotePath, expectedPath)
+        XCTAssertEqual(remoteItem.data, originalBytes)
+        XCTAssertEqual(fixture.remote.uploadOperationCount, 0)
+        XCTAssertNil(fixture.remote.lastDeleteRemotePath)
+        XCTAssertEqual(remoteFolder.children.map(\.identifier), [stored.ocId])
+        XCTAssertFalse(rootItem.children.contains { $0.identifier == stored.ocId })
+    }
+
+    func testMetadataOnlyChangeIgnoresStaleExcludedFilename() async throws {
+        let account = Self.account
+        remoteItem.name = "old.blend1"
+        remoteItem.remotePath = account.davFilesUrl + "/" + remoteItem.name
+        let originalBytes = try XCTUnwrap(remoteItem.data)
+        let fixture = try await makeOrdinaryLocationChangeFixture(movesParent: true)
+        let manager = Self.dbManager
+        let matcher = IgnoredFilesMatcher(ignoreList: ["*.blend1"], log: FileProviderLogMock())
+        let originalRelative = try XCTUnwrap(account.filesRootRelativePath(for: fixture.original.metadata.remotePath()))
+        let currentRelative = try XCTUnwrap(account.filesRootRelativePath(for: fixture.current.metadata.remotePath()))
+        guard matcher.isExcluded(originalRelative), !matcher.isExcluded(currentRelative) else {
+            XCTFail("Only the stale filename must match the ignore rule.")
+            return
+        }
+        let (modified, error) = await fixture.current.modify(
+            itemTarget: fixture.original, baseVersion: fixture.original.itemVersion,
+            changedFields: [.lastUsedDate], contents: nil, ignoredFiles: matcher, dbManager: manager
+        )
+
+        XCTAssertNil(fixture.remote.lastDeleteRemotePath)
+        XCTAssertNil(fixture.remote.lastMoveRemotePathSource)
+        XCTAssertEqual(fixture.remote.uploadOperationCount, 0)
+        XCTAssertEqual(remoteItem.remotePath, fixture.current.metadata.remotePath())
+        XCTAssertEqual(remoteItem.data, originalBytes)
+        XCTAssertTrue(rootItem.children.contains { $0.identifier == fixture.current.itemIdentifier.rawValue })
+        XCTAssertFalse(try manager.excludedFromSyncMarkerExists(ocId: fixture.current.itemIdentifier.rawValue))
+        XCTAssertNil(error)
+        let returned = try XCTUnwrap(modified)
+        XCTAssertEqual(returned.itemIdentifier, fixture.current.itemIdentifier)
+        XCTAssertEqual(returned.metadata.remotePath(), fixture.current.metadata.remotePath())
+        let stored = try XCTUnwrap(manager.itemMetadata(ocId: fixture.current.itemIdentifier.rawValue))
+        XCTAssertEqual(stored, fixture.current.metadata)
+    }
+
     func testMoveCollisionOmitsCachedLiveDestinationItem() async throws {
         try await assertMove(
             sourceIsDirectory: true,
