@@ -47,6 +47,9 @@ class OWNCLOUDSYNC_EXPORT GETFileJob : public AbstractNetworkJob
     bool _saveBodyToFile = false;
     qint64 _decompressionThresholdBase = 0;
 
+    [[nodiscard]] qint64 downloadReadBufferSize() const;
+    void updateReplyReadBufferSize();
+
 protected:
     qint64 _contentLength;
 

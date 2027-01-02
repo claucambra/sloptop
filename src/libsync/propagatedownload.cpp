@@ -137,9 +137,27 @@ void GETFileJob::start()
     AbstractNetworkJob::start();
 }
 
+qint64 GETFileJob::downloadReadBufferSize() const
+{
+    // Preserve the small receive buffer when bandwidth is limited or paused.
+    // Unthrottled downloads can use a larger, still bounded receive buffer.
+    return (_bandwidthLimited || _bandwidthChoked) ? 16 * 1024 : 64 * 1024;
+}
+
+void GETFileJob::updateReplyReadBufferSize()
+{
+    if (auto *currentReply = reply()) {
+        const auto status = currentReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        // Error bodies are intentionally read without a buffer limit.
+        if (status == 0 || status / 100 == 2) {
+            currentReply->setReadBufferSize(downloadReadBufferSize());
+        }
+    }
+}
+
 void GETFileJob::newReplyHook(QNetworkReply *reply)
 {
-    reply->setReadBufferSize(16 * 1024); // keep low so we can easier limit the bandwidth
+    reply->setReadBufferSize(downloadReadBufferSize());
 
     connect(reply, &QNetworkReply::metaDataChanged, this, &GETFileJob::slotMetaDataChanged);
     connect(reply, &QIODevice::readyRead, this, &GETFileJob::slotReadyRead);
@@ -151,7 +169,7 @@ void GETFileJob::slotMetaDataChanged()
 {
     // For some reason setting the read buffer in GETFileJob::start doesn't seem to go
     // through the HTTP layer thread(?)
-    reply()->setReadBufferSize(16 * 1024);
+    reply()->setReadBufferSize(downloadReadBufferSize());
 
     int httpStatus = reply()->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 
@@ -255,12 +273,14 @@ void GETFileJob::setBandwidthManager(BandwidthManager *bwm)
 void GETFileJob::setChoked(bool c)
 {
     _bandwidthChoked = c;
+    updateReplyReadBufferSize();
     QMetaObject::invokeMethod(this, "slotReadyRead", Qt::QueuedConnection);
 }
 
 void GETFileJob::setBandwidthLimited(bool b)
 {
     _bandwidthLimited = b;
+    updateReplyReadBufferSize();
     QMetaObject::invokeMethod(this, "slotReadyRead", Qt::QueuedConnection);
 }
 
