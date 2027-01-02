@@ -702,10 +702,19 @@ void PropagateDownloadFile::startDownload()
         tmpFileName = createDownloadTmpFileName(_item->_file);
     }
     _tmpFile.setFileName(propagator()->fullLocalPath(tmpFileName));
+    _resumeStart = _tmpFile.size();
+    const bool completeTempFile = _resumeStart > 0 && _resumeStart == _item->_size;
+    const bool restartCompleteDownload = completeTempFile && progressInfo._valid
+        && progressInfo._etag == _item->_etag && !progressInfo._tmpfile.isEmpty()
+        && _item->_type == ItemTypeFile && !isEncrypted();
+    if (restartCompleteDownload
+        && QDir::cleanPath(_tmpFile.fileName()).compare(QDir::cleanPath(propagator()->fullLocalPath(_item->_file)), Utility::fsCaseSensitivity()) == 0) {
+        done(SyncFileItem::NormalError, tr("The temporary download path matches the destination."), ErrorCategory::GenericError);
+        return;
+    }
     makeParentFolderModifiable(_tmpFile.fileName());
 
-    _resumeStart = _tmpFile.size();
-    if (_resumeStart > 0 && _resumeStart == _item->_size) {
+    if (completeTempFile && !restartCompleteDownload) {
         qCInfo(lcPropagateDownload) << "File is already complete, no need to download";
         downloadFinished();
         return;
@@ -717,10 +726,23 @@ void PropagateDownloadFile::startDownload()
         FileSystem::setFileReadOnly(_tmpFile.fileName(), false);
     }
 
-    if (!_tmpFile.open(QIODevice::Append | QIODevice::Unbuffered)) {
+    const auto openMode = restartCompleteDownload
+        ? (QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Unbuffered)
+        : (QIODevice::Append | QIODevice::Unbuffered);
+    if (!_tmpFile.open(openMode)) {
         qCWarning(lcPropagateDownload) << "could not open temporary file" << _tmpFile.fileName();
         done(SyncFileItem::NormalError, _tmpFile.errorString(), ErrorCategory::GenericError);
         return;
+    }
+    if (restartCompleteDownload) {
+        // The retained bytes have no durable record of successful checksum validation.
+        if (_tmpFile.size() != 0 || _tmpFile.pos() != 0) {
+            _tmpFile.close();
+            done(SyncFileItem::NormalError, tr("Could not restart the download from an empty temporary file."), ErrorCategory::GenericError);
+            return;
+        }
+        _resumeStart = 0;
+        expectedEtagForResume.clear();
     }
     // Hide temporary after creation
     FileSystem::setFileHidden(_tmpFile.fileName(), true);
