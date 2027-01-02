@@ -1050,6 +1050,81 @@ final class RemoteChangePropagationTests: NextcloudFileProviderKitTestCase {
         )
     }
 
+    func testPreviouslyTrackedChildSurvivesFailedListingAndIsUpdatedOnRetry() async throws {
+        let failingFolder = makeFolder(name: "a", parent: rootItem, etag: "a-v1")
+        let healthyFolder = makeFolder(name: "zzzzzzzzzz", parent: rootItem, etag: "z-v1")
+        let trackedChild = makeFile(name: "itemA", parent: failingFolder, etag: "itemA-v1")
+        let healthyChild = makeFile(name: "itemZ", parent: healthyFolder, etag: "itemZ-v1")
+
+        seed(failingFolder, visitedDirectory: true)
+        seed(healthyFolder, visitedDirectory: true)
+        let original = seed(trackedChild, downloaded: true, keepDownloaded: true)
+        let trackedIdentifier = NSFileProviderItemIdentifier(trackedChild.identifier)
+        seed(healthyChild, downloaded: true)
+
+        failingFolder.versionIdentifier = "a-v2"
+        healthyFolder.versionIdentifier = "z-v2"
+        trackedChild.versionIdentifier = "itemA-v2"
+        trackedChild.modificationDate = Date()
+        healthyChild.versionIdentifier = "itemZ-v2"
+        healthyChild.modificationDate = Date()
+
+        let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem)
+        let readError = NKError(statusCode: 502, fallbackDescription: "Bad Gateway")
+        remoteInterface.enumerateErrorBySuffix = ["/a": readError, "/a/itemA": readError]
+
+        let inputAnchor = Enumerator.syncAnchor(at: anchorDate, storeIdentity: Self.dbManager.storeIdentity)
+        let firstPass = try Enumerator(
+            enumeratedItemIdentifier: .workingSet,
+            account: Self.account,
+            remoteInterface: remoteInterface,
+            dbManager: Self.dbManager,
+            log: FileProviderLogMock()
+        )
+        let firstObserver = MockChangeObserver(enumerator: firstPass)
+        try await firstObserver.enumerateChanges(from: inputAnchor)
+
+        XCTAssertNil(firstObserver.error)
+        XCTAssertTrue(reportedIds(firstObserver).contains(healthyChild.identifier))
+        XCTAssertFalse(reportedIds(firstObserver).contains(trackedChild.identifier))
+        XCTAssertFalse(firstObserver.deletedItemIdentifiers.contains(trackedIdentifier))
+
+        let retained = try XCTUnwrap(Self.dbManager.itemMetadata(ocId: trackedChild.identifier))
+        XCTAssertEqual(retained.ocId, original.ocId)
+        XCTAssertEqual(retained.serverUrl, original.serverUrl)
+        XCTAssertEqual(retained.fileName, original.fileName)
+        XCTAssertEqual(retained.etag, original.etag)
+        XCTAssertEqual(retained.downloaded, true)
+        XCTAssertEqual(retained.keepDownloaded, true)
+        XCTAssertFalse(retained.deleted)
+
+        let retryAnchor = try XCTUnwrap(firstObserver.finishes.last?.anchor)
+        XCTAssertEqual(retryAnchor.rawValue, inputAnchor.rawValue)
+
+        remoteInterface.enumerateErrorBySuffix = [:]
+        let secondPass = try Enumerator(
+            enumeratedItemIdentifier: .workingSet,
+            account: Self.account,
+            remoteInterface: remoteInterface,
+            dbManager: Self.dbManager,
+            log: FileProviderLogMock()
+        )
+        let secondObserver = MockChangeObserver(enumerator: secondPass)
+        try await secondObserver.enumerateChanges(from: retryAnchor)
+
+        XCTAssertNil(secondObserver.error)
+        XCTAssertTrue(reportedIds(secondObserver).contains(trackedChild.identifier))
+        XCTAssertFalse(secondObserver.deletedItemIdentifiers.contains(trackedIdentifier))
+
+        let updated = try XCTUnwrap(Self.dbManager.itemMetadata(ocId: trackedChild.identifier))
+        XCTAssertEqual(updated.ocId, original.ocId)
+        XCTAssertEqual(updated.serverUrl, original.serverUrl)
+        XCTAssertEqual(updated.fileName, original.fileName)
+        XCTAssertEqual(updated.etag, "itemA-v2")
+        XCTAssertEqual(updated.keepDownloaded, true)
+        XCTAssertFalse(updated.deleted)
+    }
+
     /// S3 (push gate): on notify_push servers `processFileIdsChanged` signals the working set when at
     /// least one received fileId is locally known (`containsAnyItemMetadata`). The server propagates
     /// a change's ETag up every ancestor to the user's root, so a `notify_file_id` for a newly-created
