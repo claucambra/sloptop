@@ -1347,6 +1347,17 @@ private Q_SLOTS:
 
         QVERIFY(fakeFolder.syncOnce());
 
+        const auto originalEmptyFolderPath = QStringLiteral("0/00 without file/project/a/a without file");
+        const auto movedEmptyFolderPath = QStringLiteral("project tests/a without file");
+        SyncJournalFileRecord originalEmptyFolder;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(originalEmptyFolderPath.toUtf8(), &originalEmptyFolder));
+        QVERIFY(originalEmptyFolder.isValid());
+        QVERIFY(originalEmptyFolder.isDirectory());
+        QVERIFY(!originalEmptyFolder._fileId.isEmpty());
+        const auto *remoteEmptyFolder = fakeFolder.remoteModifier().find(originalEmptyFolderPath);
+        QVERIFY(remoteEmptyFolder);
+        QCOMPARE(originalEmptyFolder._fileId, remoteEmptyFolder->fileId);
+
         auto itemsCounter = 0;
         auto dbResult = fakeFolder.syncJournal().getFilesBelowPath("", [&itemsCounter] (const SyncJournalFileRecord&) -> void { ++itemsCounter; });
 
@@ -1379,6 +1390,24 @@ private Q_SLOTS:
 
         QVERIFY(dbResult);
         QCOMPARE(itemsCounter, 12);
+
+        SyncJournalFileRecord oldPathRecord;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(originalEmptyFolderPath.toUtf8(), &oldPathRecord));
+        QVERIFY(!oldPathRecord.isValid());
+
+        SyncJournalFileRecord movedEmptyFolder;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(movedEmptyFolderPath.toUtf8(), &movedEmptyFolder));
+        QVERIFY(movedEmptyFolder.isValid());
+        QVERIFY(movedEmptyFolder.isDirectory());
+        QVERIFY(!movedEmptyFolder._fileId.isEmpty());
+        QCOMPARE(movedEmptyFolder._fileId, originalEmptyFolder._fileId);
+
+        auto localState = fakeFolder.currentLocalState();
+        QVERIFY(!localState.find(originalEmptyFolderPath));
+        const auto *localEmptyFolder = localState.find(movedEmptyFolderPath);
+        QVERIFY(localEmptyFolder);
+        QVERIFY(localEmptyFolder->isDir);
+        QVERIFY(localEmptyFolder->children.isEmpty());
     }
 
     void testRenameFileThatExistsInMultiplePaths()
