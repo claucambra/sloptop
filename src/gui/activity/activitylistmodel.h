@@ -172,6 +172,8 @@ Q_SIGNALS:
     void recentActivityPreviewDataChanged();
     void notificationPreviewDataChanged();
     void activityListChanged();
+    // Activity entries that may affect the account's sync-issue alert changed.
+    void syncIssueActivitiesChanged();
 
     void activityJobStatusCode(int statusCode);
     void sendNotificationRequest(const QString &accountName, const QString &link, const QByteArray &verb, int row);

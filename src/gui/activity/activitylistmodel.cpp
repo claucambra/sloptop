@@ -41,6 +41,13 @@ constexpr auto defaultRecentActivityPreviewCount = 5;
 
 namespace {
 
+// Keep this conservative for sync-result entries. Ignored files have no account-alert severity.
+bool mayAffectSyncIssues(const Activity &activity)
+{
+    return activity.isSyncIssue()
+        && !(activity._type == Activity::SyncFileItemType && activity._syncFileItemStatus == SyncFileItem::FileIgnored);
+}
+
 // Newest first; equal times keep the list order
 void sortRowsNewestFirst(QList<int> &rows, const ActivityList &activities)
 {
@@ -814,6 +821,9 @@ void ActivityListModel::addEntriesToActivityList(const ActivityList &activityLis
         refreshNotificationPreviewData();
     }
     Q_EMIT activityListChanged();
+    if (std::ranges::any_of(filteredList, mayAffectSyncIssues)) {
+        Q_EMIT syncIssueActivitiesChanged();
+    }
 }
 
 void ActivityListModel::accountStateHasChanged()
@@ -919,15 +929,18 @@ void ActivityListModel::removeActivitiesFromActivityList(const ActivityList &act
 
     // Remove adjacent rows in one go
     auto removedAny = false;
+    auto removedSyncIssue = false;
     for (auto first = qsizetype{0}; first < _finalList.size();) {
         if (!shouldRemove(_finalList.at(first))) {
             ++first;
             continue;
         }
 
+        removedSyncIssue |= mayAffectSyncIssues(_finalList.at(first));
         auto last = first;
         while (last + 1 < _finalList.size() && shouldRemove(_finalList.at(last + 1))) {
             ++last;
+            removedSyncIssue |= mayAffectSyncIssues(_finalList.at(last));
         }
 
         beginRemoveRows({}, static_cast<int>(first), static_cast<int>(last));
@@ -951,6 +964,9 @@ void ActivityListModel::removeActivitiesFromActivityList(const ActivityList &act
         setHasSyncConflicts(!_conflictsList.isEmpty());
         refreshPreviewData();
         Q_EMIT activityListChanged();
+        if (removedSyncIssue) {
+            Q_EMIT syncIssueActivitiesChanged();
+        }
     }
 }
 
@@ -1335,6 +1351,7 @@ void ActivityListModel::slotRemoveAccount()
     setHasSyncConflicts(false);
     refreshPreviewData();
     Q_EMIT activityListChanged();
+    Q_EMIT syncIssueActivitiesChanged();
 }
 
 void ActivityListModel::setReplyMessageSent(const int activityIndex, const QString &message)

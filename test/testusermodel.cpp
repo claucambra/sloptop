@@ -129,6 +129,51 @@ private Q_SLOTS:
     }
 #endif
 
+    void accountAlertTracksIssueChangesAndClearing()
+    {
+        const auto user = UserModel::instance()->findUserForAccount(_accountState);
+        QVERIFY(user);
+        const auto model = user->getActivityModel();
+        const auto accountName = _accountState->account()->displayName();
+
+        auto success = ActivityListModelTestUtils::exampleSyncFileItemActivity(accountName, {}, 10001);
+        auto warning = ActivityListModelTestUtils::exampleSyncFileItemActivity(accountName, {}, 10002);
+        warning._syncFileItemStatus = SyncFileItem::SoftError;
+        auto error = ActivityListModelTestUtils::exampleSyncFileItemActivity(accountName, {}, 10003);
+        error._syncFileItemStatus = SyncFileItem::NormalError;
+        const auto summary = ActivityListModelTestUtils::exampleSyncResultErrorActivity(accountName, 10004);
+        const auto cleanupActivities = qScopeGuard([&] {
+            model->removeActivitiesFromActivityList({success, warning, error, summary});
+        });
+
+        const auto alertTitle = [user] { return user->accountAlert().value(u"title"_s).toString(); };
+        const auto warningTitle = QCoreApplication::translate("OCC::SyncStatusSummary", "Some files could not be synced!");
+        const auto errorTitle = QCoreApplication::translate("OCC::SyncStatusSummary", "Some files couldn't be synced!");
+
+        QVERIFY(user->accountAlert().isEmpty());
+        model->addSyncFileItemToActivityList(success);
+        QVERIFY(user->accountAlert().isEmpty());
+
+        model->addSyncFileItemToActivityList(warning);
+        QCOMPARE(alertTitle(), warningTitle);
+        model->addSyncFileItemToActivityList(error);
+        QCOMPARE(alertTitle(), errorTitle);
+        model->removeActivityFromActivityList(error);
+        QCOMPARE(alertTitle(), warningTitle);
+
+        model->addSyncFileItemToActivityList(summary);
+        QCOMPARE(alertTitle(), errorTitle);
+        model->removeActivityFromActivityList(summary);
+        QCOMPARE(alertTitle(), warningTitle);
+        model->removeActivityFromActivityList(warning);
+        QVERIFY(user->accountAlert().isEmpty());
+
+        model->addSyncFileItemToActivityList(summary);
+        QCOMPARE(alertTitle(), errorTitle);
+        model->slotRemoveAccount();
+        QVERIFY(user->accountAlert().isEmpty());
+    }
+
     void ignoredFileItemDoesNotRaiseAccountAlert()
     {
         auto user = UserModel::instance()->findUserForAccount(_accountState);
