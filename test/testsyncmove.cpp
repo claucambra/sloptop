@@ -144,6 +144,53 @@ private Q_SLOTS:
         }
     }
 
+    void testRemoteRenamedFileReceivesContentUpdate()
+    {
+        FakeFolder fakeFolder{FileInfo::A12_B12_C12_S12()};
+        const auto originalPath = QStringLiteral("A/a1");
+        const auto renamedPath = QStringLiteral("A/renamed.txt");
+        SyncJournalFileRecord original;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(originalPath, &original));
+        QVERIFY(original.isValid());
+        QVERIFY(!original._fileId.isEmpty());
+        const auto *remoteOriginal = fakeFolder.remoteModifier().find(originalPath);
+        QVERIFY(remoteOriginal);
+        QCOMPARE(original._fileId, remoteOriginal->fileId);
+
+        fakeFolder.remoteModifier().rename(originalPath, renamedPath);
+        QVERIFY(fakeFolder.syncOnce());
+        SyncJournalFileRecord oldPath;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(originalPath, &oldPath));
+        QVERIFY(!oldPath.isValid());
+        SyncJournalFileRecord renamed;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(renamedPath, &renamed));
+        QVERIFY(renamed.isValid());
+        QCOMPARE(renamed._fileId, original._fileId);
+        QVERIFY(!QFileInfo::exists(fakeFolder.localPath() + originalPath));
+        {
+            QFile file(fakeFolder.localPath() + renamedPath);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), QByteArray(4, 'W'));
+        }
+
+        fakeFolder.remoteModifier().setContents(renamedPath, 'R');
+        fakeFolder.remoteModifier().appendByte(renamedPath);
+        QVERIFY(fakeFolder.syncOnce());
+        SyncJournalFileRecord updated;
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(renamedPath, &updated));
+        QVERIFY(updated.isValid());
+        QCOMPARE(updated._fileId, original._fileId);
+        QVERIFY(fakeFolder.syncJournal().getFileRecord(originalPath, &oldPath));
+        QVERIFY(!oldPath.isValid());
+        QVERIFY(!QFileInfo::exists(fakeFolder.localPath() + originalPath));
+        {
+            QFile file(fakeFolder.localPath() + renamedPath);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), QByteArray(5, 'R'));
+        }
+        QCOMPARE(fakeFolder.currentLocalState(), fakeFolder.currentRemoteState());
+    }
+
     void testRemoteChangeInMovedFolder()
     {
         // issue #5192
