@@ -8,6 +8,7 @@
  */
 
 #include <qglobal.h>
+#include <QScopeGuard>
 #include <QtTest>
 
 #include "remotewipe.h"
@@ -36,6 +37,47 @@ private Q_SLOTS:
         OCC::Logger::instance()->setLogDebug(true);
 
         QStandardPaths::setTestModeEnabled(true);
+    }
+
+    void testRemoteWipeResumesQueuedFolder()
+    {
+        QTemporaryDir config;
+        QTemporaryDir wipedRoot;
+        QTemporaryDir survivingRoot;
+        QVERIFY(config.isValid());
+        QVERIFY(wipedRoot.isValid());
+        QVERIFY(survivingRoot.isValid());
+        ConfigFile::setConfDir(config.path());
+
+        FakeFolder wipedAccount{FileInfo{}, {}, {}, false};
+        FakeFolder survivingAccount{FileInfo{}, {}, {}, false};
+        auto *manager = FolderMan::instance();
+        auto *wiped = manager->addFolder(&wipedAccount.accountState(), folderDefinition(wipedRoot.path()));
+        auto *surviving = manager->addFolder(&survivingAccount.accountState(), folderDefinition(survivingRoot.path()));
+        const auto cleanup = qScopeGuard([manager, wiped = QPointer<Folder>(wiped), surviving = QPointer<Folder>(surviving)] {
+            manager->_startScheduledSyncTimer.stop();
+            if (wiped) {
+                manager->removeFolder(wiped);
+            }
+            if (surviving) {
+                manager->removeFolder(surviving);
+            }
+            manager->_startScheduledSyncTimer.stop();
+        });
+        QVERIFY(wiped);
+        QVERIFY(surviving);
+
+        // Model a reservation with another sync queued without starting any network jobs.
+        manager->_currentSyncFolder = wiped;
+        manager->_scheduledFolders.enqueue(surviving);
+        manager->_startScheduledSyncTimer.stop();
+        manager->slotWipeFolderForAccount(&wipedAccount.accountState());
+
+        QVERIFY(!manager->currentSyncFolder());
+        QVERIFY(!QDir(wipedRoot.path()).exists());
+        QVERIFY(QDir(survivingRoot.path()).exists());
+        QVERIFY(manager->_scheduledFolders.contains(surviving));
+        QVERIFY(manager->_startScheduledSyncTimer.isActive());
     }
 
     void testRemoteWipe()
