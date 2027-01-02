@@ -429,6 +429,66 @@ private Q_SLOTS:
         QCOMPARE(model->errorsList().size(), 1);
     }
 
+    void testSyncIssueActivityChangesSkipSuccessfulAppends()
+    {
+        const auto model = testingALM();
+        const auto accountName = accountState->account()->displayName();
+        const auto accountUrl = accountState->account()->url();
+        QSignalSpy listChanges(model.data(), &OCC::ActivityListModel::activityListChanged);
+        QSignalSpy issueChanges(model.data(), &OCC::ActivityListModel::syncIssueActivitiesChanged);
+
+        constexpr auto activityCount = 128;
+        for (auto id = 1; id <= activityCount; ++id) {
+            auto syncedFile = exampleSyncFileItemActivity(accountName, accountUrl, id);
+            syncedFile._file = u"file%1.txt"_s.arg(id);
+            if (id % 2 == 0) {
+                syncedFile._syncFileItemStatus = OCC::SyncFileItem::NoStatus;
+            }
+            model->addSyncFileItemToActivityList(syncedFile);
+        }
+        QCOMPARE(model->rowCount(), activityCount);
+        QCOMPARE(listChanges.count(), activityCount);
+        QCOMPARE(issueChanges.count(), 0);
+
+        auto ignored = exampleFileIgnoredActivity(accountName, accountUrl, 1000);
+        model->addSyncFileItemToActivityList(ignored);
+        auto notification = exampleNotificationActivity(accountName, 1001);
+        model->addNotificationToActivityList(notification);
+        model->setReplyMessageSent(model->rowCount() - 1, u"Edited reply text"_s);
+        QCOMPARE(listChanges.count(), activityCount + 2);
+        QCOMPARE(issueChanges.count(), 0);
+
+        auto warning = exampleSyncFileItemActivity(accountName, accountUrl, 1002);
+        warning._syncFileItemStatus = OCC::SyncFileItem::SoftError;
+        model->addSyncFileItemToActivityList(warning);
+        QCOMPARE(issueChanges.count(), 1);
+
+        auto summary = exampleSyncResultErrorActivity(accountName, 1003);
+        model->addErrorToActivityList(summary, OCC::ActivityListModel::ErrorType::SyncError);
+        QCOMPARE(issueChanges.count(), 2);
+
+        // Removal is matched by activity identity, not by all entry fields.
+        // A request with a different status must use the actual removed row's severity.
+        auto warningRemoval = warning;
+        warningRemoval._syncFileItemStatus = OCC::SyncFileItem::Success;
+        model->removeActivityFromActivityList(warningRemoval);
+        QCOMPARE(issueChanges.count(), 3);
+
+        auto neutralRemoval = exampleSyncFileItemActivity(accountName, accountUrl, 1);
+        neutralRemoval._file = u"file1.txt"_s;
+        neutralRemoval._syncFileItemStatus = OCC::SyncFileItem::SoftError;
+        model->removeActivityFromActivityList(neutralRemoval);
+        QCOMPARE(issueChanges.count(), 3);
+
+        model->removeActivityFromActivityList(warningRemoval);
+        QCOMPARE(issueChanges.count(), 3);
+
+        model->slotRemoveAccount();
+        QCOMPARE(model->rowCount(), 0);
+        QCOMPARE(issueChanges.count(), 4);
+        QCOMPARE(listChanges.count(), activityCount + 7);
+    }
+
     void testPreviewData_syncIssuesAdded_previewsStillUpdated()
     {
         const auto model = testingALM();
