@@ -18,6 +18,12 @@ namespace OCC {
 FolderStatusView::FolderStatusView(QWidget *parent) : QTreeView(parent)
 {
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    connect(this, &QAbstractItemView::clicked, this, [this](const QModelIndex &index) {
+        // indexAt() already checks the clicked viewport position.
+        if (index.data(FolderStatusDelegate::AddButton).toBool() && index.flags().testFlag(Qt::ItemIsEnabled)) {
+            Q_EMIT addFolderActivated();
+        }
+    });
 }
 
 QSize FolderStatusView::sizeHint() const

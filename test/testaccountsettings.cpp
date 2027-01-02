@@ -12,8 +12,10 @@
 #include <QDialog>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QSignalSpy>
+#include <QStandardItemModel>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -342,6 +344,85 @@ private Q_SLOTS:
         QVERIFY(!manager->scheduleQueue().contains(sibling));
     }
 #endif
+
+    void addFolderRowPointerActivation()
+    {
+        QStandardItemModel model(2, 1);
+        auto *addItem = new QStandardItem;
+        addItem->setData(1, FolderStatusDelegate::AddButton);
+        addItem->setSizeHint(QSize(640, 64));
+        addItem->setEditable(false);
+        model.setItem(0, 0, addItem);
+        auto *ordinaryItem = new QStandardItem(u"Ordinary row"_s);
+        ordinaryItem->setSizeHint(QSize(640, 64));
+        ordinaryItem->setEditable(false);
+        model.setItem(1, 0, ordinaryItem);
+
+        // Exercise the view's semantic signal without a settings dialog, sync manager or wizard.
+        FolderStatusView view;
+        view.setAttribute(Qt::WA_DontShowOnScreen);
+        view.setRootIsDecorated(false);
+        view.setHeaderHidden(true);
+        view.setModel(&model);
+        view.resize(800, 180);
+        view.show();
+        view.doItemsLayout();
+
+        const auto addIndex = model.index(0, 0);
+        const auto ordinaryIndex = model.index(1, 0);
+        const auto buttonRect = view.visualRect(addIndex);
+        QVERIFY(buttonRect.isValid());
+        const auto viewportRect = view.viewport()->rect();
+        QVERIFY(viewportRect.contains(buttonRect));
+        const auto inside = buttonRect.center();
+        const auto outsideX = buttonRect.left() > viewportRect.left() ? viewportRect.left() : viewportRect.right();
+        const auto outside = QPoint(outsideX, inside.y());
+        QVERIFY(!buttonRect.contains(outside));
+        QCOMPARE(view.indexAt(inside), addIndex);
+        QVERIFY(!view.indexAt(outside).isValid());
+
+        QSignalSpy activation(&view, &FolderStatusView::addFolderActivated);
+        QSignalSpy clicked(&view, &QAbstractItemView::clicked);
+        QVERIFY(activation.isValid());
+        QVERIFY(clicked.isValid());
+
+        const auto clickAt = [&view](const QPoint &point) {
+            const auto globalPoint = view.viewport()->mapToGlobal(point);
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), QPointF(globalPoint),
+                Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(view.viewport(), &press);
+            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), QPointF(globalPoint),
+                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(view.viewport(), &release);
+        };
+
+        // Direct local events do not require moving the system mouse cursor.
+        clickAt(inside);
+        QCOMPARE(clicked.count(), 1);
+        QCOMPARE(clicked.first().first().value<QModelIndex>(), addIndex);
+        QCOMPARE(activation.count(), 1);
+        clicked.clear();
+        activation.clear();
+
+        clickAt(outside);
+        QVERIFY(clicked.isEmpty());
+        QVERIFY(activation.isEmpty());
+
+        const auto ordinaryPoint = view.visualRect(ordinaryIndex).center();
+        QCOMPARE(view.indexAt(ordinaryPoint), ordinaryIndex);
+        clickAt(ordinaryPoint);
+        QCOMPARE(clicked.count(), 1);
+        QCOMPARE(clicked.first().first().value<QModelIndex>(), ordinaryIndex);
+        QVERIFY(activation.isEmpty());
+        clicked.clear();
+
+        addItem->setData(2, FolderStatusDelegate::AddButton);
+        addItem->setEnabled(false);
+        QVERIFY(!addIndex.flags().testFlag(Qt::ItemIsEnabled));
+        QCOMPARE(view.indexAt(inside), addIndex);
+        clickAt(inside);
+        QVERIFY(activation.isEmpty());
+    }
 
     void test_accountSectionsFollowExpectedOrder()
     {
